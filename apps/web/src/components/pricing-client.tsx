@@ -2230,14 +2230,14 @@ export function PricingClient({
   const switchTab = (next: PricingTab) => {
     setTab(next);
     setHighlightedId(null);
-    if (!embedded && typeof window !== 'undefined') {
+    if (typeof window !== 'undefined') {
       const hash = next === 'platform' ? '#nentang' : next === 'sourcing' ? '#tinsan' : '#credit';
       window.history.replaceState(null, '', hash);
     }
   };
 
   useEffect(() => {
-    if (embedded || !resolved || typeof window === 'undefined') return;
+    if (!resolved || typeof window === 'undefined') return;
     const applyHash = () => {
       const matched = resolvePricingHash(window.location.hash);
       if (!matched) return;
@@ -2246,14 +2246,16 @@ export function PricingClient({
       if (matched.highlightId) {
         setHighlightedId(matched.highlightId);
       }
-      window.setTimeout(() => {
-        const el =
-          document.getElementById(matched.targetId) ??
-          document.getElementById(
-            matched.tab === 'platform' ? 'nentang' : matched.tab === 'sourcing' ? 'tinsan' : 'credit',
-          );
-        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 80);
+      if (!embedded) {
+        window.setTimeout(() => {
+          const el =
+            document.getElementById(matched.targetId) ??
+            document.getElementById(
+              matched.tab === 'platform' ? 'nentang' : matched.tab === 'sourcing' ? 'tinsan' : 'credit',
+            );
+          el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+      }
     };
 
     applyHash();
