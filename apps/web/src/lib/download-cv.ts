@@ -123,7 +123,92 @@ function detectSidebarStrip(
   return { widthRatio: sideWidth / rootWidth, color };
 }
 
-/** Chụp phần tử xem trước CV (khổ A4) và tải PDF — không cắt chữ, có lề trang 2+ & giữ nền sidebar. */
+/** Tạo ảnh PNG logo inLink cán mờ (opacity ~5.5%, xoay nhẹ -20°) để đóng dấu giữa từng trang A4. */
+async function buildBrandWatermark(): Promise<{
+  dataUrl: string;
+  sizeMm: number;
+} | null> {
+  if (typeof window === 'undefined') return null;
+  const img = await new Promise<HTMLImageElement | null>((resolve) => {
+    const el = new Image();
+    el.crossOrigin = 'anonymous';
+    const timer = window.setTimeout(() => resolve(null), 2000);
+    el.onload = () => {
+      window.clearTimeout(timer);
+      resolve(el.naturalWidth > 0 ? el : null);
+    };
+    el.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    el.src = '/logo.png';
+  });
+  if (!img) return null;
+
+  const canvasSize = 900;
+  const c = document.createElement('canvas');
+  c.width = canvasSize;
+  c.height = canvasSize;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+
+  const targetW = 540;
+  const targetH = (img.naturalHeight / img.naturalWidth) * targetW;
+
+  ctx.clearRect(0, 0, canvasSize, canvasSize);
+  ctx.save();
+  ctx.translate(canvasSize / 2, canvasSize / 2);
+  ctx.rotate((-20 * Math.PI) / 180);
+  ctx.globalAlpha = 0.055;
+  ctx.drawImage(img, -targetW / 2, -targetH / 2, targetW, targetH);
+  ctx.restore();
+
+  return { dataUrl: c.toDataURL('image/png'), sizeMm: 112 };
+}
+
+/** Tạo dải chân trang thương hiệu inlink.vn bằng canvas (hiển thị tiếng Việt có dấu sắc nét). */
+function buildBrandFooter(
+  pageIndex: number,
+  totalPages: number,
+  sidebarWidthRatio: number,
+): string | null {
+  const w = 1260; // 210mm * 6px/mm
+  const h = 54;   // 9mm * 6px/mm
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, w, h);
+
+  const leftEdge = sidebarWidthRatio > 0 ? Math.round(w * sidebarWidthRatio) + 36 : 56;
+  const rightEdge = w - 56;
+
+  // Đường kẻ phân cách mảnh
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(leftEdge, 10);
+  ctx.lineTo(rightEdge, 10);
+  ctx.stroke();
+
+  // Chữ thương hiệu căn phải gọn gàng
+  ctx.font = '600 16px Inter, "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = '#94A3B8';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'right';
+  const pageSuffix = totalPages > 1 ? `  ·  Trang ${pageIndex + 1}/${totalPages}` : '';
+  ctx.fillText(
+    `Tạo tại inlink.vn · Kết nối nhân tài công nghiệp${pageSuffix}`,
+    rightEdge,
+    33,
+  );
+
+  return c.toDataURL('image/png');
+}
+
+/** Chụp phần tử xem trước CV (khổ A4) và tải PDF — không cắt chữ, có lề trang 2+, giữ nền sidebar & dấu ấn thương hiệu inLink. */
 export async function downloadElementAsPdf(
   element: HTMLElement,
   fileName: string,
@@ -131,15 +216,18 @@ export async function downloadElementAsPdf(
   await waitForAssets(element);
 
   const sidebar = detectSidebarStrip(element);
-  const canvas = await html2canvas(element, {
-    scale: 2.2,
-    useCORS: true,
-    allowTaint: false,
-    backgroundColor: '#ffffff',
-    logging: false,
-    windowWidth: element.scrollWidth,
-    windowHeight: element.scrollHeight,
-  });
+  const [canvas, watermark] = await Promise.all([
+    html2canvas(element, {
+      scale: 2.2,
+      useCORS: true,
+      allowTaint: false,
+      backgroundColor: '#ffffff',
+      logging: false,
+      windowWidth: element.scrollWidth,
+      windowHeight: element.scrollHeight,
+    }),
+    buildBrandWatermark(),
+  ]);
 
   const pdf = new jsPDF({
     orientation: 'portrait',
@@ -152,16 +240,16 @@ export async function downloadElementAsPdf(
   const pageHeight = pdf.internal.pageSize.getHeight();
   const pxPerMm = canvas.width / pageWidth;
 
-  const firstBottomMarginMm = 6;
+  const firstBottomMarginMm = 11;
   const nextTopMarginMm = 10;
-  const nextBottomMarginMm = 8;
+  const nextBottomMarginMm = 11;
 
   const firstCapacityPx = (pageHeight - firstBottomMarginMm) * pxPerMm;
   const nextCapacityPx = (pageHeight - nextTopMarginMm - nextBottomMarginMm) * pxPerMm;
 
   const scaleY = canvas.height / Math.max(1, element.scrollHeight);
   const breakPoints = collectBreakPoints(element, scaleY);
-  const fullFirstPagePx = pageHeight * pxPerMm;
+  const fullFirstPagePx = (pageHeight - firstBottomMarginMm) * pxPerMm;
   const slices =
     canvas.height <= fullFirstPagePx + 4
       ? [{ start: 0, end: canvas.height }]
@@ -182,6 +270,38 @@ export async function downloadElementAsPdf(
     const topOffsetMm = index === 0 ? 0 : nextTopMarginMm;
 
     pdf.addImage(imgData, 'PNG', 0, topOffsetMm, pageWidth, sliceHeightMm, undefined, 'FAST');
+
+    // Đóng dấu logo inLink cán mờ chính giữa mỗi trang A4
+    if (watermark) {
+      const x = (pageWidth - watermark.sizeMm) / 2;
+      const y = (pageHeight - watermark.sizeMm) / 2;
+      pdf.addImage(
+        watermark.dataUrl,
+        'PNG',
+        x,
+        y,
+        watermark.sizeMm,
+        watermark.sizeMm,
+        undefined,
+        'FAST',
+      );
+    }
+
+    // Dòng chân trang thương hiệu inlink.vn gọn gàng cuối mỗi trang
+    const footerDataUrl = buildBrandFooter(index, slices.length, sidebar?.widthRatio ?? 0);
+    if (footerDataUrl) {
+      const footerHeightMm = 9;
+      pdf.addImage(
+        footerDataUrl,
+        'PNG',
+        0,
+        pageHeight - footerHeightMm - 1.5,
+        pageWidth,
+        footerHeightMm,
+        undefined,
+        'FAST',
+      );
+    }
   });
 
   const safeName = fileName.replace(/[^\p{L}\p{N}\-_ ]+/gu, '').trim() || 'CV';
