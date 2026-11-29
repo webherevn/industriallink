@@ -65,6 +65,13 @@ export const CV_TEMPLATES: CvTemplate[] = [
     accent: '#1E293B',
     layout: 'executive',
   },
+  {
+    id: 'industrial-orange',
+    name: 'Công nghiệp · Cam năng động',
+    category: 'modern',
+    accent: '#C86414',
+    layout: 'executive',
+  },
 ];
 
 /** Luồng Tạo CV: nhập → chọn mẫu → tải xuống. */
