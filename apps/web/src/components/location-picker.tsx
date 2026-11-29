@@ -234,8 +234,7 @@ export function LocationPicker({
 
   const triggerLabel = useMemo(() => {
     if (!value.length) return placeholder;
-    if (value.length === 1) return value[0];
-    return `${value[0]} +${value.length - 1}`;
+    return value.join(', ');
   }, [value, placeholder]);
 
   /** Chọn cả tỉnh (compact) — UI vẫn tick hết cấp 2. */
@@ -560,7 +559,12 @@ export function LocationPicker({
         {variant === 'field' && (
           <MapPin className="h-4 w-4 shrink-0 text-slate-400" />
         )}
-        <span className="min-w-0 flex-1 truncate">{triggerLabel}</span>
+        <span
+          className={clsx('min-w-0 flex-1 truncate', value.length > 0 && 'pr-6')}
+          title={value.length > 0 ? triggerLabel : undefined}
+        >
+          {triggerLabel}
+        </span>
       </button>
       {value.length > 0 && (
         <button

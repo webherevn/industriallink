@@ -480,7 +480,7 @@ export function RecruiterBillingHub() {
                       Mua gói Săn nhân sự để mở chiến dịch tìm ứng viên tiềm năng.
                     </p>
                     <Link
-                      href="/recruiter/pricing"
+                      href="/recruiter/pricing#tinsan"
                       className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[#E8872A] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#d97a20]"
                     >
                       Xem gói Săn nhân sự <ArrowRight className="h-3.5 w-3.5" />

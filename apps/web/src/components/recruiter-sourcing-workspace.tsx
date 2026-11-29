@@ -879,7 +879,7 @@ export function RecruiterSourcingWorkspace({
               Chọn gói trên bảng giá. Sau khi kích hoạt, inLink đưa danh sách ứng viên phù hợp vào đây.
             </p>
             <Link
-              href="/recruiter/pricing"
+              href="/recruiter/pricing#tinsan"
               className="mt-5 inline-flex items-center rounded-xl bg-[#E8872A] px-4 py-2.5 text-sm font-bold text-[#072348] shadow-sm transition hover:-translate-y-0.5 hover:bg-amber-400"
             >
               Xem gói Săn nhân sự
