@@ -5,7 +5,7 @@ import clsx from 'clsx';
 import { ExternalLink, LogOut, Menu, Shield, X } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { isCmsAdminRole, UserRole } from '@industriallink/contracts';
 import { BrandSidebarLockup } from '@/components/brand-logo';
 import { restoreSession, tokenStore } from '@/lib/api';
@@ -13,11 +13,14 @@ import { adminNavForRole } from '@/lib/admin-nav';
 import { fetchMe, logout } from '@/lib/auth';
 import { bounceIfWrongHost, goToPublicApp, publicSiteUrl } from '@/lib/hosts';
 
+const ADMIN_SIDEBAR_SCROLL_KEY = 'inlink_admin_sidebar_scroll';
+
 export function AdminShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sessionReady, setSessionReady] = useState(false);
+  const navRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     void restoreSession().finally(() => setSessionReady(true));
@@ -73,6 +76,30 @@ export function AdminShell({ children }: { children: ReactNode }) {
     setMobileOpen(false);
   }, [pathname]);
 
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav || typeof window === 'undefined') return;
+    try {
+      const saved = window.sessionStorage.getItem(ADMIN_SIDEBAR_SCROLL_KEY);
+      if (saved !== null) {
+        const top = Number(saved);
+        if (Number.isFinite(top) && top >= 0) {
+          nav.scrollTop = top;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    const activeEl = nav.querySelector<HTMLElement>('[data-admin-nav-active="true"]');
+    if (activeEl) {
+      const navRect = nav.getBoundingClientRect();
+      const elRect = activeEl.getBoundingClientRect();
+      if (elRect.top < navRect.top || elRect.bottom > navRect.bottom) {
+        activeEl.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }, [pathname, user?.role, sessionReady, isLoading]);
+
   async function onLogout() {
     await logout();
     goToPublicApp('/login');
@@ -109,6 +136,14 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const roleBadge = user?.role === UserRole.Editor ? 'Biên tập viên' : 'Superadmin';
   const navSections = adminNavForRole(user?.role);
 
+  const saveSidebarScroll = (top: number) => {
+    try {
+      window.sessionStorage.setItem(ADMIN_SIDEBAR_SCROLL_KEY, String(top));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const sidebar = (
     <aside className="flex h-full w-[248px] flex-col border-r border-slate-200/90 bg-white">
       <div className="shrink-0 border-b border-slate-100 px-4 py-4">
@@ -119,7 +154,11 @@ export function AdminShell({ children }: { children: ReactNode }) {
           <span className="brand-accent-dot ml-0.5" aria-hidden />
         </p>
       </div>
-      <nav className="min-h-0 flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
+      <nav
+        ref={navRef}
+        onScroll={(e) => saveSidebarScroll(e.currentTarget.scrollTop)}
+        className="min-h-0 flex-1 space-y-5 overflow-y-auto px-2.5 py-4"
+      >
         {navSections.map((section) => (
           <div key={section.title}>
             <p className="mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">
@@ -144,6 +183,10 @@ export function AdminShell({ children }: { children: ReactNode }) {
                   <li key={item.href}>
                     <Link
                       href={item.href}
+                      data-admin-nav-active={active ? 'true' : undefined}
+                      onClick={() => {
+                        if (navRef.current) saveSidebarScroll(navRef.current.scrollTop);
+                      }}
                       className={clsx(
                         'flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors',
                         active
