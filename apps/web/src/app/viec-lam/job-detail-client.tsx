@@ -260,6 +260,7 @@ export function JobDetailClient({
   const [coverLetter, setCoverLetter] = useState('');
   const [shareHint, setShareHint] = useState<string | null>(null);
   const [bookmarked, setBookmarked] = useState(false);
+  const [authPromptOpen, setAuthPromptOpen] = useState(false);
 
   const { data: job, isLoading } = useQuery({
     queryKey: ['job', jobRef],
@@ -804,16 +805,58 @@ export function JobDetailClient({
                         {trackMismatchHint}
                       </p>
                     )}
-                    {applyMutation.isError && (
-                      <p className="break-words text-sm text-red-600">
-                        {applyMutation.error instanceof ApiError
-                          ? applyMutation.error.message
-                          : 'Có lỗi xảy ra'}
-                      </p>
+                    {(authPromptOpen ||
+                      (applyMutation.isError &&
+                        applyMutation.error instanceof ApiError &&
+                        applyMutation.error.status === 401)) && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-sm text-amber-950">
+                        <p className="font-semibold text-[#072348]">
+                          Bạn chưa đăng nhập tài khoản ứng viên
+                        </p>
+                        <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                          Vui lòng đăng nhập hoặc đăng ký tài khoản ứng viên để gửi hồ sơ ứng tuyển vị trí này.
+                        </p>
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <Link
+                            href={`/login?next=${encodeURIComponent(jobPublicPath(job))}`}
+                            className="inline-flex flex-1 items-center justify-center rounded-lg bg-[#072348] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[#0B468C]"
+                          >
+                            Đăng nhập
+                          </Link>
+                          <Link
+                            href={`/register?role=candidate&next=${encodeURIComponent(jobPublicPath(job))}`}
+                            className="inline-flex flex-1 items-center justify-center rounded-lg border border-[#072348]/20 bg-white px-3 py-2 text-xs font-semibold text-[#072348] transition hover:bg-slate-50"
+                          >
+                            Đăng ký ứng viên
+                          </Link>
+                        </div>
+                      </div>
                     )}
+                    {applyMutation.isError &&
+                      !(
+                        applyMutation.error instanceof ApiError &&
+                        applyMutation.error.status === 401
+                      ) && (
+                        <p className="break-words text-sm text-red-600">
+                          {applyMutation.error instanceof ApiError
+                            ? applyMutation.error.message
+                            : 'Có lỗi xảy ra'}
+                        </p>
+                      )}
                     <button
                       type="button"
-                      onClick={() => applyMutation.mutate()}
+                      onClick={() => {
+                        if (!hasToken || !me) {
+                          setAuthPromptOpen(true);
+                          return;
+                        }
+                        if (me.role !== UserRole.Candidate) {
+                          setAuthPromptOpen(true);
+                          return;
+                        }
+                        setAuthPromptOpen(false);
+                        applyMutation.mutate();
+                      }}
                       disabled={applyMutation.isPending || applyBlockedByTrack}
                       className="w-full rounded-xl bg-brand-600 px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-700 active:scale-[0.99] disabled:opacity-60"
                     >

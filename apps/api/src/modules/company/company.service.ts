@@ -680,6 +680,40 @@ export class CompanyService {
 
     const myRole = (membership?.roleInCompany as CompanyRole | undefined) ?? CompanyRole.Member;
     const canEdit = Boolean(membership && ADMIN_ROLES.includes(myRole));
+
+    // Chỉ hiển thị Email & SĐT công ty cho thành viên công ty, SuperAdmin,
+    // hoặc ứng viên đã đăng nhập và đã ứng tuyển / kết nối với công ty này.
+    let canViewContact = Boolean(membership || user?.role === UserRole.SuperAdmin);
+    if (!canViewContact && user) {
+      const candidate = await this.prisma.candidate.findFirst({
+        where: { userId: user.id, isDeleted: false },
+        select: { id: true },
+      });
+      if (candidate) {
+        const [hasApp, hasConn] = await Promise.all([
+          this.prisma.application.findFirst({
+            where: { candidateId: candidate.id, job: { companyId: company.id } },
+            select: { id: true },
+          }),
+          this.prisma.candidateConnection.findFirst({
+            where: {
+              companyId: company.id,
+              candidateId: candidate.id,
+              status: { in: ['pending', 'accepted'] },
+            },
+            select: { id: true },
+          }),
+        ]);
+        canViewContact = Boolean(hasApp || hasConn);
+      }
+    }
+
+    const publicBrand = toPublicBrand(readBrandJson(company.profile));
+    if (!canViewContact) {
+      delete publicBrand.email;
+      delete publicBrand.phone;
+    }
+
     const now = Date.now();
     const openJobs: CompanyJobCard[] = jobs.map((j) => ({
       id: j.id,
@@ -695,7 +729,7 @@ export class CompanyService {
 
     return {
       ...this.toView(company, memberCount, myRole),
-      brand: toPublicBrand(readBrandJson(company.profile)),
+      brand: publicBrand,
       openJobs,
       openJobCount,
       canEdit,

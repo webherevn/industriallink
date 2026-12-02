@@ -634,6 +634,12 @@ function CompanyProfileView({
                   ))}
               </dl>
 
+              {!brand.email && !brand.phone && !data.canEdit && (
+                <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-500">
+                  Email &amp; số điện thoại liên hệ của nhà tuyển dụng được bảo mật — chỉ hiển thị sau khi bạn đăng nhập và ứng tuyển hoặc kết nối.
+                </p>
+              )}
+
               <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
                 {brand.facebookUrl && (
                   <a

@@ -430,7 +430,11 @@ function JobsPageInner({
     () => new Set((applications ?? []).map((a) => a.jobId)),
     [applications],
   );
-  const [applyFeedback, setApplyFeedback] = useState<{ jobId: string; tone: 'ok' | 'err'; text: string } | null>(null);
+  const [applyFeedback, setApplyFeedback] = useState<{
+    jobId: string;
+    tone: 'ok' | 'err' | 'auth';
+    text: string;
+  } | null>(null);
   const applyMutation = useMutation({
     mutationFn: async (jobId: string) => applyToJob(jobId, {}),
     onSuccess: (_data, jobId) => {
@@ -439,6 +443,14 @@ function JobsPageInner({
       queryClient.invalidateQueries({ queryKey: ['jobs-match-preview'] });
     },
     onError: (err, jobId) => {
+      if (err instanceof ApiError && err.status === 401) {
+        setApplyFeedback({
+          jobId,
+          tone: 'auth',
+          text: 'Bạn chưa đăng nhập tài khoản ứng viên.',
+        });
+        return;
+      }
       setApplyFeedback({
         jobId,
         tone: 'err',
@@ -1524,7 +1536,7 @@ function JobCard({
   saved: boolean;
   applied?: boolean;
   applying?: boolean;
-  applyFeedback?: { tone: 'ok' | 'err'; text: string } | null;
+  applyFeedback?: { tone: 'ok' | 'err' | 'auth'; text: string } | null;
   spacious?: boolean;
   matchRing?: boolean;
   onToggleBookmark: () => void;
@@ -1684,14 +1696,33 @@ function JobCard({
               </div>
 
               {applyFeedback && (
-                <p
-                  className={clsx(
-                    'mt-2 text-[11.5px] font-medium',
-                    applyFeedback.tone === 'ok' ? 'text-emerald-700' : 'text-rose-600',
-                  )}
-                >
-                  {applyFeedback.text}
-                </p>
+                applyFeedback.tone === 'auth' ? (
+                  <p className="mt-2 text-[11.5px] font-medium text-amber-800">
+                    {applyFeedback.text}{' '}
+                    <Link
+                      href={`/login?next=${encodeURIComponent(jobPublicPath(job))}`}
+                      className="font-semibold text-[#072348] underline hover:text-[#0B468C]"
+                    >
+                      Đăng nhập
+                    </Link>
+                    {' · '}
+                    <Link
+                      href={`/register?role=candidate&next=${encodeURIComponent(jobPublicPath(job))}`}
+                      className="font-semibold text-[#0B468C] underline hover:text-[#072348]"
+                    >
+                      Đăng ký
+                    </Link>
+                  </p>
+                ) : (
+                  <p
+                    className={clsx(
+                      'mt-2 text-[11.5px] font-medium',
+                      applyFeedback.tone === 'ok' ? 'text-emerald-700' : 'text-rose-600',
+                    )}
+                  >
+                    {applyFeedback.text}
+                  </p>
+                )
               )}
             </div>
           </div>
