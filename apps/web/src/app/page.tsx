@@ -54,8 +54,10 @@ export async function generateMetadata({
       title: ogTitle,
       description: ogDescription,
       url: canonical,
+      siteName: 'inlink',
+      locale: 'vi_VN',
       type: 'website',
-      images: ogImage ? [{ url: ogImage, width: 1200, height: 630 }] : undefined,
+      images: ogImage ? [{ url: ogImage, width: 1200, height: 630, alt: ogTitle }] : undefined,
     },
     twitter: {
       card: 'summary_large_image',

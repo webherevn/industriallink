@@ -20,6 +20,7 @@ import {
 import Link from 'next/link';
 import { useEffect, useState, type ReactNode } from 'react';
 import { AdminShell } from '@/components/admin-shell';
+import { CmsMediaPicker } from '@/components/cms-media-library';
 import { Field, Input, Select } from '@/components/ui';
 import { ApiError } from '@/lib/api';
 import { getCmsHomepageAdmin, saveCmsHomepageAdmin, uploadCmsMedia } from '@/lib/admin-cms';
@@ -172,6 +173,7 @@ export function AdminHomepageSeoPage() {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [mediaOpen, setMediaOpen] = useState(false);
 
   useEffect(() => {
     if (data) setForm(fromView(data));
@@ -422,6 +424,14 @@ export function AdminHomepageSeoPage() {
                       <ImageIcon className="h-5 w-5" />
                     </div>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setMediaOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#FFD0A3] bg-[#FFF8F1] px-3.5 py-2 text-xs font-semibold text-[#072348] shadow-sm transition hover:bg-[#FFEAD4]"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5 text-[#E8872A]" />
+                    Chọn từ thư viện
+                  </button>
                   <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#072348] shadow-sm transition hover:border-[#FFD0A3] hover:bg-[#FFF8F1]">
                     {uploading ? 'Đang tải…' : 'Tải ảnh OG'}
                     <input
@@ -446,6 +456,14 @@ export function AdminHomepageSeoPage() {
                     </button>
                   ) : null}
                 </div>
+                <CmsMediaPicker
+                  open={mediaOpen}
+                  onClose={() => setMediaOpen(false)}
+                  onSelect={(url) => {
+                    patch('ogImageUrl', url);
+                    setMediaOpen(false);
+                  }}
+                />
               </Field>
             </SeoPanel>
 
