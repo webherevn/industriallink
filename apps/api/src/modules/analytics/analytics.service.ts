@@ -549,29 +549,35 @@ export class AnalyticsService {
           COUNT(DISTINCT visitor_id)::int AS visitors,
           (COUNT(*) FILTER (WHERE pv >= 2 OR engaged_ms >= 10000))::float / NULLIF(COUNT(*), 0) AS engagement_rate,
           (COUNT(*) FILTER (WHERE pv = 1))::float / NULLIF(COUNT(*), 0) AS bounce_rate,
-          COALESCE(ROUND(AVG(engaged_ms))::int, 0) AS avg_duration_ms
+          COALESCE(ROUND(AVG(engaged_ms)::numeric)::int, 0) AS avg_duration_ms
         FROM sess
         GROUP BY source
         ORDER BY sessions DESC
         LIMIT 12
       `,
       this.prisma.$queryRaw<InternalSearchRow[]>`
+        WITH matched AS (
+          SELECT
+            LOWER(SUBSTRING(title FROM '^\\[search:([^\\]]+)\\]')) AS keyword,
+            visitor_id
+          FROM shared.analytics_hit
+          WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
+            AND title LIKE '[search:%'
+        )
         SELECT
-          LOWER(SUBSTRING(title FROM '^\\[search:([^\\]]+)\\]')) AS keyword,
+          keyword,
           COUNT(*)::int AS searches,
           COUNT(DISTINCT visitor_id)::int AS visitors
-        FROM shared.analytics_hit
-        WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
-          AND title LIKE '[search:%'
-        GROUP BY 1
-        HAVING SUBSTRING(title FROM '^\\[search:([^\\]]+)\\]') IS NOT NULL
+        FROM matched
+        WHERE keyword IS NOT NULL AND keyword <> ''
+        GROUP BY keyword
         ORDER BY searches DESC
         LIMIT 15
       `,
       this.prisma.$queryRaw<PageLcpRow[]>`
         SELECT
           path,
-          ROUND(PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY value))::int AS lcp_p75
+          ROUND((PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY value))::numeric)::int AS lcp_p75
         FROM shared.web_vital_sample
         WHERE created_at >= ${range.from} AND created_at < ${range.to}
           AND name = 'LCP'
