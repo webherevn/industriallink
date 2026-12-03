@@ -182,7 +182,7 @@ export default function AdminUsersPage() {
   }
 
   return (
-    <AdminShell>
+    <AdminShell fullWidth>
       <div className="admin-dash-rise flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#E8872A]">Nền tảng</p>
@@ -269,7 +269,7 @@ export default function AdminUsersPage() {
             <Select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'all' | UserStatus)}
-              className="sm:w-[160px]"
+              className="sm:w-[180px]"
             >
               <option value="all">Tất cả trạng thái</option>
               {STATUS_OPTIONS.map((o) => (
