@@ -79,3 +79,34 @@ export interface AdminJobActionRequest {
   action: AdminJobAction;
   note?: string;
 }
+
+export interface AdminUpdateJobRequest {
+  title?: string;
+  location?: string | null;
+  salaryMin?: number | null;
+  salaryMax?: number | null;
+  deadline?: string | null;
+  description?: string;
+  requirements?: string | null;
+  benefits?: string | null;
+  note?: string;
+}
+
+export interface AdminExtendJobRequest {
+  extendDays?: number;
+  boostTop?: boolean;
+  note?: string;
+}
+
+export interface AdminBulkJobActionRequest {
+  jobIds: string[];
+  action: AdminJobAction;
+  note?: string;
+}
+
+export interface AdminBulkJobActionResult {
+  total: number;
+  succeeded: number;
+  failed: number;
+  errors: Array<{ jobId: string; message: string }>;
+}

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { JobModerationStatus, JobStatus, UserRole } from '@industriallink/contracts';
 import { CorrelationId } from '../../../shared/common/correlation-id.decorator';
@@ -8,7 +8,12 @@ import { Roles } from '../../../shared/security/roles.decorator';
 import { RolesGuard } from '../../../shared/security/roles.guard';
 import type { AuthenticatedUser } from '../../../shared/security/security.types';
 import { AdminJobsService } from './admin-jobs.service';
-import { AdminJobActionDto } from './dto/admin-job-action.dto';
+import {
+  AdminBulkJobActionDto,
+  AdminExtendJobDto,
+  AdminJobActionDto,
+  AdminUpdateJobDto,
+} from './dto/admin-job-action.dto';
 
 @ApiTags('Admin Jobs')
 @ApiBearerAuth()
@@ -52,10 +57,42 @@ export class AdminJobsController {
     });
   }
 
+  @Post('bulk-action')
+  @ApiOperation({ summary: 'Thao tác hàng loạt (ẩn / hiện / đóng / đẩy duyệt / xoá mềm) nhiều tin' })
+  bulkAct(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: AdminBulkJobActionDto,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.adminJobs.bulkAct(user, dto.jobIds, dto.action, correlationId, dto.note);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Xem nhanh chi tiết tin tuyển dụng (SuperAdmin)' })
   detail(@Param('id') id: string) {
     return this.adminJobs.getDetail(id);
+  }
+
+  @Patch(':id')
+  @ApiOperation({ summary: 'Sửa nhanh nội dung tin tuyển dụng thay NTD (ghi Audit Log)' })
+  quickEdit(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: AdminUpdateJobDto,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.adminJobs.quickEdit(user, id, dto, correlationId);
+  }
+
+  @Post(':id/boost')
+  @ApiOperation({ summary: 'Đẩy Top hoặc cộng thêm ngày hiển thị cho tin (SuperAdmin)' })
+  boostOrExtend(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: AdminExtendJobDto,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.adminJobs.boostOrExtend(user, id, dto, correlationId);
   }
 
   @Post(':id/action')

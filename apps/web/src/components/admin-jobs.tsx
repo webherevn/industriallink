@@ -3,12 +3,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
   FileText,
   Package,
+  Pencil,
+  Rocket,
   RotateCcw,
+  Save,
   Search,
   Trash2,
   Users,
@@ -22,6 +26,7 @@ import {
   JobModerationStatus,
   JobStatus,
   jobPublicPath,
+  type AdminJobDetailView,
   type AdminJobListItem,
   type AdminJobListQuery,
 } from '@industriallink/contracts';
@@ -29,7 +34,14 @@ import { AdminShell } from '@/components/admin-shell';
 import { SafeHtml, looksLikeHtml } from '@/components/render-safe-html';
 import { Button, Card, Input, Select } from '@/components/ui';
 import { ApiError } from '@/lib/api';
-import { actAdminJob, fetchAdminJobDetail, fetchAdminJobs } from '@/lib/admin-jobs';
+import {
+  actAdminJob,
+  boostAdminJob,
+  bulkActAdminJobs,
+  fetchAdminJobDetail,
+  fetchAdminJobs,
+  updateAdminJob,
+} from '@/lib/admin-jobs';
 import { siteUrl } from '@/lib/public-paths';
 
 const STATUS_TABS: Array<{ value: JobStatus | ''; label: string }> = [
@@ -157,9 +169,29 @@ export function AdminJobsPage() {
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  // Quick-view Drawer & Action Confirm Modal
+  // Selection for Bulk Actions
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [pendingBulkAction, setPendingBulkAction] = useState<AdminJobAction | null>(null);
+
+  // Quick-view Drawer, Quick Edit, Boost/Extend & Action Confirm Modal
   const [detailJobId, setDetailJobId] = useState<string | null>(null);
+  const [drawerMode, setDrawerMode] = useState<'view' | 'edit' | 'boost'>('view');
+  const [editDraft, setEditDraft] = useState<{
+    title: string;
+    location: string;
+    salaryMin: string;
+    salaryMax: string;
+    deadline: string;
+    description: string;
+    requirements: string;
+    benefits: string;
+    note: string;
+  } | null>(null);
+  const [boostTop, setBoostTop] = useState(true);
+  const [extendDays, setExtendDays] = useState('7');
+  const [boostNote, setBoostNote] = useState('');
   const [pendingAction, setPendingAction] = useState<{
     item: AdminJobListItem;
     action: AdminJobAction;
@@ -212,10 +244,156 @@ export function AdminJobsPage() {
     },
   });
 
+  const bulkMutation = useMutation({
+    mutationFn: (vars: { jobIds: string[]; action: AdminJobAction; note?: string }) =>
+      bulkActAdminJobs(vars),
+    onSuccess: async (res) => {
+      setError(null);
+      setPendingBulkAction(null);
+      setActionNote('');
+      setSelectedIds([]);
+      setNotice(
+        `Đã xử lý hàng loạt ${res.succeeded}/${res.total} tin${res.failed > 0 ? ` (${res.failed} tin lỗi)` : ''}.`,
+      );
+      await qc.invalidateQueries({ queryKey: ['admin-jobs'] });
+    },
+    onError: (err) => {
+      setError(err instanceof ApiError ? err.message : 'Thao tác hàng loạt thất bại');
+    },
+  });
+
+  const editMutation = useMutation({
+    mutationFn: (vars: { jobId: string; draft: NonNullable<typeof editDraft> }) =>
+      updateAdminJob(vars.jobId, {
+        title: vars.draft.title.trim(),
+        location: vars.draft.location.trim() || null,
+        salaryMin: vars.draft.salaryMin.trim() ? Number(vars.draft.salaryMin) : null,
+        salaryMax: vars.draft.salaryMax.trim() ? Number(vars.draft.salaryMax) : null,
+        deadline: vars.draft.deadline.trim() || null,
+        description: vars.draft.description.trim(),
+        requirements: vars.draft.requirements.trim() || null,
+        benefits: vars.draft.benefits.trim() || null,
+        note: vars.draft.note.trim() || undefined,
+      }),
+    onSuccess: async () => {
+      setError(null);
+      setDrawerMode('view');
+      setNotice('Đã lưu chỉnh sửa nhanh JD và ghi Audit Log.');
+      await qc.invalidateQueries({ queryKey: ['admin-jobs'] });
+      if (detailJobId) await qc.invalidateQueries({ queryKey: ['admin-job-detail', detailJobId] });
+    },
+    onError: (err) => {
+      setError(err instanceof ApiError ? err.message : 'Không lưu được chỉnh sửa JD');
+    },
+  });
+
+  const boostMutation = useMutation({
+    mutationFn: (vars: { jobId: string }) =>
+      boostAdminJob(vars.jobId, {
+        boostTop,
+        extendDays: extendDays.trim() ? Number(extendDays) : undefined,
+        note: boostNote.trim() || undefined,
+      }),
+    onSuccess: async () => {
+      setError(null);
+      setDrawerMode('view');
+      setBoostNote('');
+      setNotice('Đã cập nhật Đẩy Top / Gia hạn hiển thị cho tin tuyển dụng.');
+      await qc.invalidateQueries({ queryKey: ['admin-jobs'] });
+      if (detailJobId) await qc.invalidateQueries({ queryKey: ['admin-job-detail', detailJobId] });
+    },
+    onError: (err) => {
+      setError(err instanceof ApiError ? err.message : 'Không thể Đẩy Top / Gia hạn tin');
+    },
+  });
+
   const counts = data?.counts;
   const items = data?.items ?? [];
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
   const pendingId = actMutation.isPending ? actMutation.variables?.jobId : undefined;
+  const visibleIds = items.map((i) => i.id);
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+
+  function toggleRow(id: string) {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  function toggleAllVisible() {
+    if (allVisibleSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => [...new Set([...prev, ...visibleIds])]);
+    }
+  }
+
+  function openDetail(jobId: string) {
+    setDetailJobId(jobId);
+    setDrawerMode('view');
+    setEditDraft(null);
+  }
+
+  function startQuickEdit(detail: AdminJobDetailView) {
+    setEditDraft({
+      title: detail.title,
+      location: detail.location ?? '',
+      salaryMin: detail.salaryMin != null ? String(detail.salaryMin) : '',
+      salaryMax: detail.salaryMax != null ? String(detail.salaryMax) : '',
+      deadline: detail.deadline ? detail.deadline.slice(0, 10) : '',
+      description: detail.description ?? '',
+      requirements: detail.requirements ?? '',
+      benefits: detail.benefits ?? '',
+      note: '',
+    });
+    setDrawerMode('edit');
+  }
+
+  function exportCsv() {
+    if (items.length === 0) return;
+    const esc = (v: string | number | null | undefined) => {
+      const s = String(v ?? '').replace(/"/g, '""');
+      return `"${s}"`;
+    };
+    const header = [
+      'Mã tin',
+      'Tiêu đề',
+      'Công ty',
+      'Lĩnh vực',
+      'Địa điểm',
+      'Gói',
+      'Số ứng viên',
+      'Lượt xem',
+      'Trạng thái',
+      'Kiểm duyệt',
+      'Risk',
+      'Ngày đăng',
+    ];
+    const rows = items.map((it) =>
+      [
+        it.code,
+        it.title,
+        it.companyName,
+        it.jobTrack === 'technical' ? 'Kỹ thuật' : it.jobTrack === 'sales' ? 'Kinh doanh' : '',
+        it.location ?? '',
+        it.packageName ?? 'Chưa gắn gói',
+        it.applicantCount,
+        it.viewCount,
+        STATUS_LABEL[it.status],
+        MOD_LABEL[it.moderationStatus],
+        it.aiRiskScore ?? '',
+        formatDateShort(it.publishedAt ?? it.createdAt),
+      ]
+        .map(esc)
+        .join(','),
+    );
+    const csv = `\uFEFF${[header.map(esc).join(','), ...rows].join('\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `inlink-jobs-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   function openConfirm(item: AdminJobListItem, action: AdminJobAction) {
     setActionNote('');
@@ -338,8 +516,86 @@ export function AdminJobsPage() {
           <Button type="submit" variant="outline" className="shrink-0 !rounded-xl hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]">
             Lọc
           </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={items.length === 0}
+            onClick={exportCsv}
+            title="Xuất danh sách đang hiển thị ra file CSV (Excel)"
+            className="shrink-0 !rounded-xl hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]"
+          >
+            <Download className="h-4 w-4" />
+          </Button>
         </div>
       </form>
+
+      {notice ? (
+        <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800">
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-xs font-semibold text-emerald-700 hover:underline"
+          >
+            Đóng
+          </button>
+        </div>
+      ) : null}
+
+      {selectedIds.length > 0 ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#072348] px-4 py-3 text-sm text-white shadow-sm">
+          <span className="font-semibold">Đã chọn {selectedIds.length} tin tuyển dụng</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setActionNote('');
+                setPendingBulkAction(AdminJobAction.Hide);
+              }}
+              className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20"
+            >
+              <EyeOff className="h-3.5 w-3.5" /> Ẩn hàng loạt
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActionNote('');
+                setPendingBulkAction(AdminJobAction.Close);
+              }}
+              className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20"
+            >
+              <XCircle className="h-3.5 w-3.5" /> Đóng hàng loạt
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActionNote('');
+                setPendingBulkAction(AdminJobAction.Requeue);
+              }}
+              className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Đẩy duyệt
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActionNote('');
+                setPendingBulkAction(AdminJobAction.Delete);
+              }}
+              className="inline-flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Xoá hàng loạt
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="ml-1 text-xs font-semibold text-white/75 hover:text-white"
+            >
+              Bỏ chọn
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {error ? (
         <p className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
@@ -362,6 +618,15 @@ export function AdminJobsPage() {
           <table className="min-w-full divide-y divide-slate-100 text-left text-sm">
             <thead className="bg-[#f8fafc] text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               <tr>
+                <th className="w-9 px-3 py-2.5">
+                  <input
+                    type="checkbox"
+                    aria-label="Chọn tất cả tin trên trang"
+                    checked={allVisibleSelected}
+                    onChange={toggleAllVisible}
+                    className="h-4 w-4 rounded border-slate-300 accent-[#072348]"
+                  />
+                </th>
                 <th className="px-3 py-2.5">Tin tuyển dụng</th>
                 <th className="px-3 py-2.5">Công ty</th>
                 <th className="px-3 py-2.5">Gói &amp; Hiệu quả</th>
@@ -388,10 +653,19 @@ export function AdminJobsPage() {
                 return (
                   <tr key={item.id} className="admin-dash-row align-top">
                     <td className="px-3 py-3">
+                      <input
+                        type="checkbox"
+                        aria-label={`Chọn ${item.title}`}
+                        checked={selectedIds.includes(item.id)}
+                        onChange={() => toggleRow(item.id)}
+                        className="mt-1 h-4 w-4 rounded border-slate-300 accent-[#072348]"
+                      />
+                    </td>
+                    <td className="px-3 py-3">
                       <div className="flex items-start gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setDetailJobId(item.id)}
+                          onClick={() => openDetail(item.id)}
                           className="text-left font-semibold text-[#072348] transition hover:text-[#E8872A]"
                         >
                           {item.title}
@@ -505,7 +779,7 @@ export function AdminJobsPage() {
                           type="button"
                           variant="outline"
                           className="px-2.5 py-1.5 text-xs"
-                          onClick={() => setDetailJobId(item.id)}
+                          onClick={() => openDetail(item.id)}
                         >
                           <FileText className="h-3.5 w-3.5" /> Xem JD
                         </Button>
@@ -633,69 +907,277 @@ export function AdminJobsPage() {
                 </div>
               ) : detailQuery.data ? (
                 <>
-                  <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 p-4 text-xs sm:grid-cols-3">
-                    <div>
-                      <p className="text-slate-400">Mã tin</p>
-                      <p className="mt-0.5 font-mono font-semibold text-[#072348]">
-                        {detailQuery.data.code}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-slate-400">Công ty</p>
-                      <p className="mt-0.5 font-semibold text-slate-800">
-                        {detailQuery.data.companyName}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-slate-400">Mức lương</p>
-                      <p className="mt-0.5 font-semibold text-slate-800">
-                        {formatSalaryBrief(detailQuery.data.salaryMin, detailQuery.data.salaryMax)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-slate-400">Gói gắn tin</p>
-                      <p className="mt-0.5 font-semibold text-[#072348]">
-                        {detailQuery.data.packageName ?? 'Chưa gắn gói'}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-slate-400">Hiệu quả</p>
-                      <p className="mt-0.5 font-semibold text-slate-800">
-                        {detailQuery.data.applicantCount} ứng viên · {detailQuery.data.viewCount} lượt xem
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-slate-400">Hạn nộp</p>
-                      <p className="mt-0.5 font-semibold text-slate-800">
-                        {formatDateShort(detailQuery.data.deadline)}
-                      </p>
-                    </div>
+                  {/* Thanh chuyển chế độ Xem / Sửa nhanh JD / Đẩy Top & Gia hạn */}
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDrawerMode('view')}
+                      className={clsx(
+                        'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition',
+                        drawerMode === 'view'
+                          ? 'bg-[#072348] text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200',
+                      )}
+                    >
+                      <FileText className="h-3.5 w-3.5" /> Nội dung JD
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startQuickEdit(detailQuery.data!)}
+                      className={clsx(
+                        'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition',
+                        drawerMode === 'edit'
+                          ? 'bg-[#072348] text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200',
+                      )}
+                    >
+                      <Pencil className="h-3.5 w-3.5" /> Sửa nhanh JD
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDrawerMode('boost')}
+                      className={clsx(
+                        'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition',
+                        drawerMode === 'boost'
+                          ? 'bg-[#E8872A] text-white'
+                          : 'bg-[#FFF8F1] text-[#B85D0B] ring-1 ring-[#FFD0A3] hover:bg-[#FFEAD4]',
+                      )}
+                    >
+                      <Rocket className="h-3.5 w-3.5" /> Đẩy Top / Gia hạn
+                    </button>
                   </div>
 
-                  {detailQuery.data.aiReason || detailQuery.data.moderationNote ? (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-950">
-                      <p className="font-semibold">
-                        Kiểm duyệt: {MOD_LABEL[detailQuery.data.moderationStatus]} (Risk:{' '}
-                        {detailQuery.data.aiRiskScore ?? '—'})
-                      </p>
-                      {detailQuery.data.aiReason ? (
-                        <p className="mt-1 text-slate-700">AI: {detailQuery.data.aiReason}</p>
-                      ) : null}
-                      {detailQuery.data.moderationNote ? (
-                        <p className="mt-1 font-medium text-[#072348]">
-                          Ghi chú Admin: {detailQuery.data.moderationNote}
-                        </p>
-                      ) : null}
-                    </div>
-                  ) : null}
+                  {drawerMode === 'edit' && editDraft ? (
+                    <form
+                      className="space-y-3"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        editMutation.mutate({ jobId: detailQuery.data!.id, draft: editDraft });
+                      }}
+                    >
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Tiêu đề tin tuyển dụng
+                        <Input
+                          className="mt-1"
+                          value={editDraft.title}
+                          onChange={(e) => setEditDraft({ ...editDraft, title: e.target.value })}
+                          required
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Địa điểm làm việc
+                        <Input
+                          className="mt-1"
+                          value={editDraft.location}
+                          onChange={(e) => setEditDraft({ ...editDraft, location: e.target.value })}
+                        />
+                      </label>
+                      <div className="grid grid-cols-3 gap-2.5">
+                        <label className="block text-xs font-semibold text-[#072348]">
+                          Lương từ (triệu)
+                          <Input
+                            type="number"
+                            min={0}
+                            className="mt-1"
+                            value={editDraft.salaryMin}
+                            onChange={(e) => setEditDraft({ ...editDraft, salaryMin: e.target.value })}
+                          />
+                        </label>
+                        <label className="block text-xs font-semibold text-[#072348]">
+                          Đến (triệu)
+                          <Input
+                            type="number"
+                            min={0}
+                            className="mt-1"
+                            value={editDraft.salaryMax}
+                            onChange={(e) => setEditDraft({ ...editDraft, salaryMax: e.target.value })}
+                          />
+                        </label>
+                        <label className="block text-xs font-semibold text-[#072348]">
+                          Hạn nộp
+                          <Input
+                            type="date"
+                            className="mt-1"
+                            value={editDraft.deadline}
+                            onChange={(e) => setEditDraft({ ...editDraft, deadline: e.target.value })}
+                          />
+                        </label>
+                      </div>
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Mô tả công việc
+                        <textarea
+                          rows={5}
+                          required
+                          value={editDraft.description}
+                          onChange={(e) => setEditDraft({ ...editDraft, description: e.target.value })}
+                          className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#0B468C]"
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Yêu cầu ứng viên
+                        <textarea
+                          rows={4}
+                          value={editDraft.requirements}
+                          onChange={(e) => setEditDraft({ ...editDraft, requirements: e.target.value })}
+                          className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#0B468C]"
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Quyền lợi
+                        <textarea
+                          rows={3}
+                          value={editDraft.benefits}
+                          onChange={(e) => setEditDraft({ ...editDraft, benefits: e.target.value })}
+                          className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#0B468C]"
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Ghi chú Audit (tuỳ chọn)
+                        <Input
+                          className="mt-1"
+                          placeholder="VD: Hỗ trợ chuẩn hoá tiêu đề SEO cho NTD..."
+                          value={editDraft.note}
+                          onChange={(e) => setEditDraft({ ...editDraft, note: e.target.value })}
+                        />
+                      </label>
+                      <div className="flex justify-end gap-2 pt-2">
+                        <Button type="button" variant="outline" onClick={() => setDrawerMode('view')}>
+                          Huỷ
+                        </Button>
+                        <button
+                          type="submit"
+                          disabled={editMutation.isPending}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#072348] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#0B468C] disabled:opacity-50"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          {editMutation.isPending ? 'Đang lưu…' : 'Lưu chỉnh sửa JD'}
+                        </button>
+                      </div>
+                    </form>
+                  ) : drawerMode === 'boost' ? (
+                    <form
+                      className="space-y-4 rounded-2xl border border-[#FFD0A3] bg-[#FFF8F1]/60 p-4"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        boostMutation.mutate({ jobId: detailQuery.data!.id });
+                      }}
+                    >
+                      <label className="flex items-start gap-2.5 text-xs font-semibold text-[#072348]">
+                        <input
+                          type="checkbox"
+                          checked={boostTop}
+                          onChange={(e) => setBoostTop(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#E8872A]"
+                        />
+                        <span>
+                          Đẩy tin lên đầu trang (Boost Top)
+                          <span className="mt-0.5 block font-normal text-slate-500">
+                            Làm mới thời điểm đăng tin lên hiện tại để tin nổi lên đầu danh sách việc làm.
+                          </span>
+                        </span>
+                      </label>
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Cộng thêm ngày hiển thị &amp; hạn nộp (1–90 ngày, bỏ trống nếu chỉ Đẩy Top)
+                        <Input
+                          type="number"
+                          min={0}
+                          max={90}
+                          className="mt-1 bg-white"
+                          value={extendDays}
+                          onChange={(e) => setExtendDays(e.target.value)}
+                          placeholder="VD: 7, 14, 30"
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Ghi chú Audit (tuỳ chọn)
+                        <Input
+                          className="mt-1 bg-white"
+                          value={boostNote}
+                          onChange={(e) => setBoostNote(e.target.value)}
+                          placeholder="VD: Bù 7 ngày hiển thị cho khách VIP..."
+                        />
+                      </label>
+                      <div className="flex justify-end gap-2">
+                        <Button type="button" variant="outline" onClick={() => setDrawerMode('view')}>
+                          Huỷ
+                        </Button>
+                        <button
+                          type="submit"
+                          disabled={boostMutation.isPending || (!boostTop && !extendDays.trim())}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#E8872A] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#d6781f] disabled:opacity-50"
+                        >
+                          <Rocket className="h-3.5 w-3.5" />
+                          {boostMutation.isPending ? 'Đang áp dụng…' : 'Áp dụng ngay'}
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 p-4 text-xs sm:grid-cols-3">
+                        <div>
+                          <p className="text-slate-400">Mã tin</p>
+                          <p className="mt-0.5 font-mono font-semibold text-[#072348]">
+                            {detailQuery.data.code}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-400">Công ty</p>
+                          <p className="mt-0.5 font-semibold text-slate-800">
+                            {detailQuery.data.companyName}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-400">Mức lương</p>
+                          <p className="mt-0.5 font-semibold text-slate-800">
+                            {formatSalaryBrief(detailQuery.data.salaryMin, detailQuery.data.salaryMax)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-400">Gói gắn tin</p>
+                          <p className="mt-0.5 font-semibold text-[#072348]">
+                            {detailQuery.data.packageName ?? 'Chưa gắn gói'}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-400">Hiệu quả</p>
+                          <p className="mt-0.5 font-semibold text-slate-800">
+                            {detailQuery.data.applicantCount} ứng viên · {detailQuery.data.viewCount} lượt xem
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-400">Hạn nộp</p>
+                          <p className="mt-0.5 font-semibold text-slate-800">
+                            {formatDateShort(detailQuery.data.deadline)}
+                          </p>
+                        </div>
+                      </div>
 
-                  <DetailSection title="Mô tả công việc" content={detailQuery.data.description} />
-                  {detailQuery.data.requirements ? (
-                    <DetailSection title="Yêu cầu ứng viên" content={detailQuery.data.requirements} />
-                  ) : null}
-                  {detailQuery.data.benefits ? (
-                    <DetailSection title="Quyền lợi" content={detailQuery.data.benefits} />
-                  ) : null}
+                      {detailQuery.data.aiReason || detailQuery.data.moderationNote ? (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-950">
+                          <p className="font-semibold">
+                            Kiểm duyệt: {MOD_LABEL[detailQuery.data.moderationStatus]} (Risk:{' '}
+                            {detailQuery.data.aiRiskScore ?? '—'})
+                          </p>
+                          {detailQuery.data.aiReason ? (
+                            <p className="mt-1 text-slate-700">AI: {detailQuery.data.aiReason}</p>
+                          ) : null}
+                          {detailQuery.data.moderationNote ? (
+                            <p className="mt-1 font-medium text-[#072348]">
+                              Ghi chú Admin: {detailQuery.data.moderationNote}
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      <DetailSection title="Mô tả công việc" content={detailQuery.data.description} />
+                      {detailQuery.data.requirements ? (
+                        <DetailSection title="Yêu cầu ứng viên" content={detailQuery.data.requirements} />
+                      ) : null}
+                      {detailQuery.data.benefits ? (
+                        <DetailSection title="Quyền lợi" content={detailQuery.data.benefits} />
+                      ) : null}
+                    </>
+                  )}
                 </>
               ) : (
                 <p className="text-sm text-rose-600">Không tải được chi tiết tin tuyển dụng.</p>
@@ -752,68 +1234,94 @@ export function AdminJobsPage() {
         </div>
       ) : null}
 
-      {/* Modal xác nhận thao tác kèm lý do / ghi chú */}
-      {pendingAction ? (
+      {/* Modal xác nhận thao tác (đơn lẻ hoặc hàng loạt) kèm lý do / ghi chú */}
+      {pendingAction || pendingBulkAction ? (
         <div
           className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
           onClick={() => {
-            if (!actMutation.isPending) setPendingAction(null);
+            if (!actMutation.isPending && !bulkMutation.isPending) {
+              setPendingAction(null);
+              setPendingBulkAction(null);
+            }
           }}
         >
           <div
             className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-base font-bold text-[#072348]">
-              {ACTION_META[pendingAction.action].title}
-            </h3>
-            <p className="mt-1 text-xs font-semibold text-slate-700">
-              {pendingAction.item.code} · {pendingAction.item.title}
-            </p>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-              {ACTION_META[pendingAction.action].description}
-            </p>
+            {(() => {
+              const currentAct = pendingAction ? pendingAction.action : pendingBulkAction!;
+              const meta = ACTION_META[currentAct];
+              const isBusy = actMutation.isPending || bulkMutation.isPending;
+              return (
+                <>
+                  <h3 className="text-base font-bold text-[#072348]">
+                    {meta.title}
+                    {pendingBulkAction ? ` (${selectedIds.length} tin)` : ''}
+                  </h3>
+                  <p className="mt-1 text-xs font-semibold text-slate-700">
+                    {pendingAction
+                      ? `${pendingAction.item.code} · ${pendingAction.item.title}`
+                      : `Áp dụng cho ${selectedIds.length} tin tuyển dụng đã chọn`}
+                  </p>
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                    {meta.description}
+                  </p>
 
-            <label className="mt-4 block text-xs font-semibold text-[#072348]">
-              Lý do / ghi chú nội bộ (tuỳ chọn)
-              <textarea
-                rows={3}
-                value={actionNote}
-                onChange={(e) => setActionNote(e.target.value)}
-                placeholder="VD: Tin test nội bộ, nội dung chưa rõ mức lương, vi phạm quy định..."
-                className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#0B468C]"
-              />
-            </label>
+                  <label className="mt-4 block text-xs font-semibold text-[#072348]">
+                    Lý do / ghi chú nội bộ (tuỳ chọn)
+                    <textarea
+                      rows={3}
+                      value={actionNote}
+                      onChange={(e) => setActionNote(e.target.value)}
+                      placeholder="VD: Tin test nội bộ, nội dung chưa rõ mức lương, vi phạm quy định..."
+                      className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#0B468C]"
+                    />
+                  </label>
 
-            <div className="mt-4 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={actMutation.isPending}
-                onClick={() => setPendingAction(null)}
-              >
-                Huỷ
-              </Button>
-              <button
-                type="button"
-                disabled={actMutation.isPending}
-                onClick={() =>
-                  actMutation.mutate({
-                    jobId: pendingAction.item.id,
-                    action: pendingAction.action,
-                    note: actionNote.trim() || undefined,
-                  })
-                }
-                className={clsx(
-                  'rounded-xl px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-50',
-                  ACTION_META[pendingAction.action].tone === 'danger'
-                    ? 'bg-rose-600 hover:bg-rose-700'
-                    : 'bg-[#072348] hover:bg-[#0B468C]',
-                )}
-              >
-                {actMutation.isPending ? 'Đang xử lý…' : ACTION_META[pendingAction.action].confirmLabel}
-              </button>
-            </div>
+                  <div className="mt-4 flex justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setPendingAction(null);
+                        setPendingBulkAction(null);
+                      }}
+                    >
+                      Huỷ
+                    </Button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        if (pendingAction) {
+                          actMutation.mutate({
+                            jobId: pendingAction.item.id,
+                            action: pendingAction.action,
+                            note: actionNote.trim() || undefined,
+                          });
+                        } else if (pendingBulkAction) {
+                          bulkMutation.mutate({
+                            jobIds: selectedIds,
+                            action: pendingBulkAction,
+                            note: actionNote.trim() || undefined,
+                          });
+                        }
+                      }}
+                      className={clsx(
+                        'rounded-xl px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-50',
+                        meta.tone === 'danger'
+                          ? 'bg-rose-600 hover:bg-rose-700'
+                          : 'bg-[#072348] hover:bg-[#0B468C]',
+                      )}
+                    >
+                      {isBusy ? 'Đang xử lý…' : meta.confirmLabel}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       ) : null}

@@ -4,10 +4,13 @@ import {
   DomainEvents,
   JobModerationStatus,
   JobStatus,
+  type AdminBulkJobActionResult,
+  type AdminExtendJobRequest,
   type AdminJobDetailView,
   type AdminJobListItem,
   type AdminJobListPage,
   type AdminJobListQuery,
+  type AdminUpdateJobRequest,
 } from '@industriallink/contracts';
 import type { Prisma } from '@prisma/client';
 import { createDomainEvent } from '../../../shared/domain/domain-event';
@@ -186,6 +189,190 @@ export class AdminJobsService {
       headcount: row.headcount,
       deadline: row.deadline ? row.deadline.toISOString() : null,
       moderationNote: row.moderationNote,
+    };
+  }
+
+  async quickEdit(
+    admin: AuthenticatedUser,
+    jobId: string,
+    input: AdminUpdateJobRequest,
+    correlationId: string,
+  ): Promise<AdminJobDetailView> {
+    const existing = await this.prisma.job.findFirst({
+      where: { id: jobId, isDeleted: false },
+      select: {
+        id: true,
+        code: true,
+        title: true,
+        location: true,
+        salaryMin: true,
+        salaryMax: true,
+        deadline: true,
+        description: true,
+        requirements: true,
+        benefits: true,
+      },
+    });
+    if (!existing) throw new NotFoundException('Không tìm thấy tin tuyển dụng');
+
+    const data: Prisma.JobUpdateInput = { updatedBy: admin.id };
+    if (input.title !== undefined) {
+      const t = input.title.trim();
+      if (t.length < 3) throw new BadRequestException('Tiêu đề tin tối thiểu 3 ký tự');
+      data.title = t;
+    }
+    if (input.location !== undefined) {
+      data.location = input.location?.trim() || null;
+    }
+    if (input.salaryMin !== undefined) {
+      data.salaryMin = input.salaryMin === null ? null : Math.round(input.salaryMin);
+    }
+    if (input.salaryMax !== undefined) {
+      data.salaryMax = input.salaryMax === null ? null : Math.round(input.salaryMax);
+    }
+    if (input.deadline !== undefined) {
+      if (!input.deadline || !input.deadline.trim()) {
+        data.deadline = null;
+      } else {
+        const parsed = new Date(input.deadline.trim());
+        if (Number.isNaN(parsed.getTime())) {
+          throw new BadRequestException('Hạn nộp không hợp lệ (YYYY-MM-DD)');
+        }
+        data.deadline = parsed;
+      }
+    }
+    if (input.description !== undefined) {
+      const desc = input.description.trim();
+      if (desc.length < 10) throw new BadRequestException('Mô tả công việc tối thiểu 10 ký tự');
+      data.description = desc;
+    }
+    if (input.requirements !== undefined) {
+      data.requirements = input.requirements?.trim() || null;
+    }
+    if (input.benefits !== undefined) {
+      data.benefits = input.benefits?.trim() || null;
+    }
+
+    await this.prisma.job.update({ where: { id: existing.id }, data });
+    await this.audit.record({
+      tenantId: admin.tenantId,
+      actorId: admin.id,
+      action: 'job.admin.quick_edit',
+      entityType: 'job',
+      entityId: existing.id,
+      before: {
+        title: existing.title,
+        location: existing.location,
+        salaryMin: existing.salaryMin,
+        salaryMax: existing.salaryMax,
+      },
+      after: {
+        title: data.title ?? existing.title,
+        location: data.location !== undefined ? data.location : existing.location,
+        salaryMin: data.salaryMin !== undefined ? data.salaryMin : existing.salaryMin,
+        salaryMax: data.salaryMax !== undefined ? data.salaryMax : existing.salaryMax,
+        note: input.note?.trim() || null,
+      },
+      correlationId,
+    });
+    this.logger.log(`SuperAdmin quickEdit job ${existing.code}`);
+    return this.getDetail(existing.id);
+  }
+
+  async boostOrExtend(
+    admin: AuthenticatedUser,
+    jobId: string,
+    input: AdminExtendJobRequest,
+    correlationId: string,
+  ): Promise<AdminJobDetailView> {
+    if (!input.boostTop && !input.extendDays) {
+      throw new BadRequestException('Cần chọn Đẩy Top hoặc nhập số ngày gia hạn thêm');
+    }
+    const existing = await this.prisma.job.findFirst({
+      where: { id: jobId, isDeleted: false },
+      select: {
+        id: true,
+        code: true,
+        deadline: true,
+        publishedAt: true,
+        jobPackageId: true,
+        jobPackage: { select: { id: true, expiresAt: true, status: true } },
+      },
+    });
+    if (!existing) throw new NotFoundException('Không tìm thấy tin tuyển dụng');
+
+    const now = new Date();
+    const jobUpdate: Prisma.JobUpdateInput = { updatedBy: admin.id };
+    if (input.boostTop) {
+      jobUpdate.publishedAt = now;
+    }
+    if (input.extendDays && input.extendDays > 0) {
+      const ms = input.extendDays * 86_400_000;
+      const baseDeadline =
+        existing.deadline && existing.deadline.getTime() > now.getTime() ? existing.deadline : now;
+      jobUpdate.deadline = new Date(baseDeadline.getTime() + ms);
+
+      if (existing.jobPackage) {
+        const basePkgExp =
+          existing.jobPackage.expiresAt && existing.jobPackage.expiresAt.getTime() > now.getTime()
+            ? existing.jobPackage.expiresAt
+            : now;
+        await this.prisma.billingJobPackage.update({
+          where: { id: existing.jobPackage.id },
+          data: {
+            expiresAt: new Date(basePkgExp.getTime() + ms),
+            status: 'ACTIVE',
+          },
+        });
+      }
+    }
+
+    await this.prisma.job.update({ where: { id: existing.id }, data: jobUpdate });
+    await this.audit.record({
+      tenantId: admin.tenantId,
+      actorId: admin.id,
+      action: 'job.admin.boost_extend',
+      entityType: 'job',
+      entityId: existing.id,
+      after: {
+        boostTop: Boolean(input.boostTop),
+        extendDays: input.extendDays ?? null,
+        note: input.note?.trim() || null,
+      },
+      correlationId,
+    });
+    this.logger.log(
+      `SuperAdmin boostOrExtend job ${existing.code} (boost=${Boolean(input.boostTop)}, +${input.extendDays ?? 0}d)`,
+    );
+    return this.getDetail(existing.id);
+  }
+
+  async bulkAct(
+    admin: AuthenticatedUser,
+    jobIds: string[],
+    action: AdminJobAction,
+    correlationId: string,
+    note?: string,
+  ): Promise<AdminBulkJobActionResult> {
+    const uniqueIds = [...new Set(jobIds)].slice(0, 100);
+    let succeeded = 0;
+    const errors: AdminBulkJobActionResult['errors'] = [];
+    for (const id of uniqueIds) {
+      try {
+        await this.act(admin, id, action, correlationId, note);
+        succeeded += 1;
+      } catch (err) {
+        errors.push({
+          jobId: id,
+          message: err instanceof Error ? err.message : 'Thao tác thất bại',
+        });
+      }
+    }
+    return {
+      total: uniqueIds.length,
+      succeeded,
+      failed: errors.length,
+      errors,
     };
   }
 

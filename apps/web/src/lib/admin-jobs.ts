@@ -1,9 +1,13 @@
 import type {
+  AdminBulkJobActionRequest,
+  AdminBulkJobActionResult,
+  AdminExtendJobRequest,
   AdminJobActionRequest,
   AdminJobDetailView,
   AdminJobListItem,
   AdminJobListPage,
   AdminJobListQuery,
+  AdminUpdateJobRequest,
 } from '@industriallink/contracts';
 import { apiRequest, asArray, withItems } from './api';
 
@@ -31,6 +35,35 @@ export async function actAdminJob(
   body: AdminJobActionRequest,
 ): Promise<AdminJobListItem> {
   return apiRequest<AdminJobListItem>(`/admin/jobs/${jobId}/action`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export async function updateAdminJob(
+  jobId: string,
+  body: AdminUpdateJobRequest,
+): Promise<AdminJobDetailView> {
+  return apiRequest<AdminJobDetailView>(`/admin/jobs/${jobId}`, {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export async function boostAdminJob(
+  jobId: string,
+  body: AdminExtendJobRequest,
+): Promise<AdminJobDetailView> {
+  return apiRequest<AdminJobDetailView>(`/admin/jobs/${jobId}/boost`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export async function bulkActAdminJobs(
+  body: AdminBulkJobActionRequest,
+): Promise<AdminBulkJobActionResult> {
+  return apiRequest<AdminBulkJobActionResult>('/admin/jobs/bulk-action', {
     method: 'POST',
     body,
   });
