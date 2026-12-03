@@ -152,6 +152,21 @@ function normalizeSegment(raw: string | undefined): AnalyticsSegment {
   return 'all';
 }
 
+function parseExcludeIps(raw: string | undefined): string[] {
+  if (!raw?.trim()) return [];
+  return [...new Set(
+    raw
+      .split(/[,\s]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 3 && s.length <= 64 && /^[0-9a-fA-F:.]+$/.test(s)),
+  )].slice(0, 20);
+}
+
+function ipExcludeCondition(excludeIps: string[]): Prisma.Sql {
+  if (excludeIps.length === 0) return Prisma.sql`TRUE`;
+  return Prisma.sql`(ip IS NULL OR ip NOT IN (${Prisma.join(excludeIps)}))`;
+}
+
 function segmentCondition(segment: AnalyticsSegment): Prisma.Sql {
   if (segment === 'all') return Prisma.sql`TRUE`;
   const isPortal = Prisma.sql`(
@@ -320,10 +335,12 @@ export class AnalyticsService {
     segmentRaw?: string,
     fromRaw?: string,
     toRaw?: string,
+    excludeIpsRaw?: string,
   ) {
     const range = analyticsRange(preset, fromRaw, toRaw);
     const segment = normalizeSegment(segmentRaw);
-    const segWhere = segmentCondition(segment);
+    const excludeIps = parseExcludeIps(excludeIpsRaw);
+    const segWhere = Prisma.sql`(${segmentCondition(segment)} AND ${ipExcludeCondition(excludeIps)})`;
     const span = range.to.getTime() - range.from.getTime();
     const hourMode = range.key === 'today' || range.key === 'yesterday' || span <= 24 * 60 * 60 * 1000;
     const bucket = hourMode
@@ -455,7 +472,7 @@ export class AnalyticsService {
         WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
         GROUP BY 1, 2
       `,
-      this.conversionFunnels(range.from, range.to),
+      this.conversionFunnels(range.from, range.to, segWhere, ipExcludeCondition(excludeIps)),
     ]);
 
     const browserCounts = new Map<string, number>();
@@ -537,7 +554,12 @@ export class AnalyticsService {
     };
   }
 
-  private async conversionFunnels(from: Date, to: Date) {
+  private async conversionFunnels(
+    from: Date,
+    to: Date,
+    segWhere: Prisma.Sql,
+    ipWhere: Prisma.Sql,
+  ) {
     const [
       allVisitorsRows,
       jobViewerRows,
@@ -551,18 +573,18 @@ export class AnalyticsService {
       this.prisma.$queryRaw<Array<{ cnt: number }>>`
         SELECT COUNT(DISTINCT visitor_id)::int AS cnt
         FROM shared.analytics_hit
-        WHERE created_at >= ${from} AND created_at < ${to}
+        WHERE created_at >= ${from} AND created_at < ${to} AND ${segWhere}
       `,
       this.prisma.$queryRaw<Array<{ cnt: number }>>`
         SELECT COUNT(DISTINCT visitor_id)::int AS cnt
         FROM shared.analytics_hit
-        WHERE created_at >= ${from} AND created_at < ${to}
+        WHERE created_at >= ${from} AND created_at < ${to} AND ${segWhere}
           AND (path LIKE '/viec-lam%' OR path = '/search' OR (path LIKE '/jobs/%' AND path NOT LIKE '/jobs/manage%' AND path NOT LIKE '/jobs/new%'))
       `,
       this.prisma.$queryRaw<Array<{ cnt: number }>>`
         SELECT COUNT(DISTINCT visitor_id)::int AS cnt
         FROM shared.analytics_hit
-        WHERE created_at >= ${from} AND created_at < ${to}
+        WHERE created_at >= ${from} AND created_at < ${to} AND ${ipWhere}
           AND (path LIKE '/recruiter%' OR path LIKE '%pricing%' OR path LIKE '/bang-gia%' OR path = '/register')
       `,
       this.prisma.user.count({
@@ -595,10 +617,132 @@ export class AnalyticsService {
       ],
       recruiter: [
         { step: 'Xem Tuyển dụng / Bảng giá', count: num(recruiterInterestRows[0]?.cnt) },
-        { step: 'Đăng ký NTD', count: recruiterSignups },
-        { step: 'Đăng tin tuyển dụng', count: jobsCreated },
+        { step: 'Đăng ký NTD mới', count: recruiterSignups },
+        { step: 'Tin tuyển dụng mới (mọi NTD)', count: jobsCreated },
         { step: 'Đơn hàng thanh toán', count: paidOrders },
       ],
+    };
+  }
+
+  getClientIp(req: Request): { ip: string | null } {
+    return { ip: clientIp(req) };
+  }
+
+  async pageDetail(params: {
+    path: string;
+    range?: string;
+    segment?: string;
+    from?: string;
+    to?: string;
+    excludeIps?: string;
+  }) {
+    const cleanPath = (params.path || '').trim().slice(0, 500);
+    if (!cleanPath.startsWith('/')) {
+      throw new NotFoundException('Đường dẫn không hợp lệ');
+    }
+    const range = analyticsRange(params.range, params.from, params.to);
+    const segment = normalizeSegment(params.segment);
+    const excludeIps = parseExcludeIps(params.excludeIps);
+    const segWhere = Prisma.sql`(${segmentCondition(segment)} AND ${ipExcludeCondition(excludeIps)})`;
+    const span = range.to.getTime() - range.from.getTime();
+    const hourMode = range.key === 'today' || range.key === 'yesterday' || span <= 24 * 60 * 60 * 1000;
+    const bucket = hourMode
+      ? Prisma.sql`to_char(date_trunc('hour', (created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh'), 'HH24:00')`
+      : Prisma.sql`to_char(date_trunc('day', (created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh'), 'DD/MM')`;
+
+    const [summaryRows, seriesRows, sourceRows, nextPageRows, deviceRows] = await Promise.all([
+      this.prisma.$queryRaw<PageRow[]>`
+        WITH range_hits AS (
+          SELECT path, title, visitor_id, session_id, duration_ms, created_at
+          FROM shared.analytics_hit
+          WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
+        ),
+        session_sizes AS (
+          SELECT
+            session_id,
+            (ARRAY_AGG(path ORDER BY created_at ASC))[1] AS landing,
+            COUNT(*)::int AS pv
+          FROM range_hits
+          GROUP BY session_id
+        ),
+        landing_bounce AS (
+          SELECT
+            (COUNT(*) FILTER (WHERE pv = 1))::float / NULLIF(COUNT(*), 0) AS bounce_rate
+          FROM session_sizes
+          WHERE landing = ${cleanPath}
+        )
+        SELECT
+          ${cleanPath} AS path,
+          (ARRAY_AGG(title ORDER BY created_at DESC) FILTER (WHERE title IS NOT NULL AND title <> ''))[1] AS title,
+          COUNT(*)::int AS pageviews,
+          COUNT(DISTINCT visitor_id)::int AS visitors,
+          COALESCE(ROUND(AVG(NULLIF(duration_ms, 0)))::int, 0) AS avg_duration_ms,
+          (SELECT bounce_rate FROM landing_bounce) AS bounce_rate
+        FROM range_hits
+        WHERE path = ${cleanPath}
+      `,
+      this.prisma.$queryRaw<SeriesRow[]>`
+        SELECT
+          ${bucket} AS label,
+          COUNT(DISTINCT visitor_id)::int AS visitors,
+          COUNT(*)::int AS pageviews,
+          COUNT(DISTINCT session_id)::int AS sessions,
+          COALESCE(ROUND(AVG(NULLIF(duration_ms, 0)))::int, 0) AS avg_duration_ms
+        FROM shared.analytics_hit
+        WHERE created_at >= ${range.from} AND created_at < ${range.to}
+          AND path = ${cleanPath} AND ${segWhere}
+        GROUP BY 1
+        ORDER BY 1
+      `,
+      this.prisma.$queryRaw<SourceRow[]>`
+        SELECT source, COUNT(DISTINCT session_id)::int AS sessions
+        FROM shared.analytics_hit
+        WHERE created_at >= ${range.from} AND created_at < ${range.to}
+          AND path = ${cleanPath} AND ${segWhere}
+        GROUP BY source
+        ORDER BY sessions DESC
+        LIMIT 8
+      `,
+      this.prisma.$queryRaw<PathCountRow[]>`
+        WITH ordered AS (
+          SELECT
+            path,
+            LEAD(path) OVER (PARTITION BY session_id ORDER BY created_at ASC) AS next_path
+          FROM shared.analytics_hit
+          WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
+        )
+        SELECT next_path AS path, COUNT(*)::int AS sessions
+        FROM ordered
+        WHERE path = ${cleanPath} AND next_path IS NOT NULL AND next_path <> ${cleanPath}
+        GROUP BY next_path
+        ORDER BY sessions DESC
+        LIMIT 8
+      `,
+      this.prisma.$queryRaw<DeviceRow[]>`
+        SELECT device, COUNT(DISTINCT session_id)::int AS sessions
+        FROM shared.analytics_hit
+        WHERE created_at >= ${range.from} AND created_at < ${range.to}
+          AND path = ${cleanPath} AND ${segWhere}
+        GROUP BY device
+        ORDER BY sessions DESC
+      `,
+    ]);
+
+    const s = summaryRows[0];
+    return {
+      path: cleanPath,
+      title: s?.title || null,
+      pageviews: num(s?.pageviews),
+      visitors: num(s?.visitors),
+      avgDurationMs: num(s?.avg_duration_ms),
+      bounceRate:
+        s?.bounce_rate !== null && s?.bounce_rate !== undefined
+          ? Math.round(num(s.bounce_rate) * 1000) / 10
+          : null,
+      series: this.fillSeries(range, seriesRows, hourMode),
+      sources: sourceRows.map((r) => ({ source: r.source, sessions: num(r.sessions) })),
+      nextPages: nextPageRows.map((r) => ({ path: r.path, sessions: num(r.sessions) })),
+      devices: deviceRows.map((r) => ({ device: r.device, sessions: num(r.sessions) })),
     };
   }
 
@@ -772,12 +916,21 @@ export class AnalyticsService {
     segmentRaw?: string,
     deviceRaw?: string,
     engagedRaw?: string,
+    rangeRaw?: string,
+    fromRaw?: string,
+    toRaw?: string,
+    excludeIpsRaw?: string,
   ) {
     const page = Math.max(1, Number(pageRaw) || 1);
     const limit = 20;
     const q = (qRaw ?? '').trim().slice(0, 200);
     const segment = normalizeSegment(segmentRaw);
-    const segWhere = segmentCondition(segment);
+    const excludeIps = parseExcludeIps(excludeIpsRaw);
+    const segWhere = Prisma.sql`(${segmentCondition(segment)} AND ${ipExcludeCondition(excludeIps)})`;
+    const range = rangeRaw ? analyticsRange(rangeRaw, fromRaw, toRaw) : null;
+    const dateFilter = range
+      ? Prisma.sql`AND created_at >= ${range.from} AND created_at < ${range.to}`
+      : Prisma.empty;
     const device =
       deviceRaw === 'desktop' || deviceRaw === 'mobile' || deviceRaw === 'tablet'
         ? deviceRaw
@@ -788,7 +941,7 @@ export class AnalyticsService {
       ? Prisma.sql`AND (path ILIKE ${likePattern(q)} ESCAPE '\\' OR ip = ${q} OR source ILIKE ${likePattern(q)} ESCAPE '\\')`
       : Prisma.empty;
     const devFilter = device ? Prisma.sql`AND device = ${device}` : Prisma.empty;
-    const filter = Prisma.sql`WHERE ${segWhere} ${qFilter} ${devFilter}`;
+    const filter = Prisma.sql`WHERE ${segWhere} ${dateFilter} ${qFilter} ${devFilter}`;
     const having = engagedOnly
       ? Prisma.sql`HAVING COUNT(*) >= 2 OR COALESCE(SUM(duration_ms), 0) >= 10000`
       : Prisma.empty;
@@ -915,7 +1068,8 @@ export class AnalyticsService {
       avgDurationMs: number;
     }> = [];
     if (hourMode) {
-      const maxHour = !isPrevious && range.key === 'today' ? vnWall().h : 23;
+      // Với "Hôm nay", cả kỳ này lẫn đường so sánh hôm qua dừng đúng ở giờ hiện tại (pace-to-date như GA4)
+      const maxHour = range.key === 'today' ? vnWall().h : 23;
       for (let hour = 0; hour <= maxHour; hour += 1) {
         const label = `${String(hour).padStart(2, '0')}:00`;
         const found = map.get(label);

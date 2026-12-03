@@ -115,35 +115,97 @@ export interface AnalyticsSessionDetail {
   hits: Array<{ path: string; title: string | null; createdAt: string; durationMs: number }>;
 }
 
+export interface AnalyticsPageDetail {
+  path: string;
+  title: string | null;
+  pageviews: number;
+  visitors: number;
+  avgDurationMs: number;
+  bounceRate: number | null;
+  series: Array<{
+    label: string;
+    visitors: number;
+    pageviews: number;
+    sessions: number;
+    avgDurationMs: number;
+  }>;
+  sources: Array<{ source: string; sessions: number }>;
+  nextPages: Array<{ path: string; sessions: number }>;
+  devices: Array<{ device: string; sessions: number }>;
+}
+
+export function fetchAnalyticsMyIp(): Promise<{ ip: string | null }> {
+  return apiRequest<{ ip: string | null }>('/admin/analytics/my-ip');
+}
+
 export function fetchAnalyticsOverview(params: {
   range: AnalyticsRange;
   segment: AnalyticsSegment;
   from?: string;
   to?: string;
+  excludeIps?: string[];
 }): Promise<AnalyticsOverview> {
   const qs = new URLSearchParams({ range: params.range, segment: params.segment });
   if (params.range === 'custom' && params.from && params.to) {
     qs.set('from', params.from);
     qs.set('to', params.to);
   }
+  if (params.excludeIps && params.excludeIps.length > 0) {
+    qs.set('excludeIps', params.excludeIps.join(','));
+  }
   return apiRequest<AnalyticsOverview>(`/admin/analytics/overview?${qs}`);
+}
+
+export function fetchAnalyticsPageDetail(params: {
+  path: string;
+  range: AnalyticsRange;
+  segment: AnalyticsSegment;
+  from?: string;
+  to?: string;
+  excludeIps?: string[];
+}): Promise<AnalyticsPageDetail> {
+  const qs = new URLSearchParams({
+    path: params.path,
+    range: params.range,
+    segment: params.segment,
+  });
+  if (params.range === 'custom' && params.from && params.to) {
+    qs.set('from', params.from);
+    qs.set('to', params.to);
+  }
+  if (params.excludeIps && params.excludeIps.length > 0) {
+    qs.set('excludeIps', params.excludeIps.join(','));
+  }
+  return apiRequest<AnalyticsPageDetail>(`/admin/analytics/page-detail?${qs}`);
 }
 
 export function fetchAnalyticsRealtime(): Promise<AnalyticsRealtime> {
   return apiRequest<AnalyticsRealtime>('/admin/analytics/realtime');
 }
 
-export function fetchAnalyticsSessions(
-  page: number,
-  q: string,
-  segment: AnalyticsSegment = 'all',
-  device = '',
-  engagedOnly = false,
-): Promise<AnalyticsSessionPage> {
-  const qs = new URLSearchParams({ page: String(page), segment });
-  if (q) qs.set('q', q);
-  if (device) qs.set('device', device);
-  if (engagedOnly) qs.set('engaged', '1');
+export function fetchAnalyticsSessions(params: {
+  page: number;
+  q: string;
+  segment: AnalyticsSegment;
+  device?: string;
+  engagedOnly?: boolean;
+  range?: AnalyticsRange;
+  from?: string;
+  to?: string;
+  excludeIps?: string[];
+}): Promise<AnalyticsSessionPage> {
+  const qs = new URLSearchParams({ page: String(params.page), segment: params.segment });
+  if (params.q) qs.set('q', params.q);
+  if (params.device) qs.set('device', params.device);
+  if (params.engagedOnly) qs.set('engaged', '1');
+  if (params.range) qs.set('range', params.range);
+  if (params.range === 'custom' && params.from && params.to) {
+    qs.set('from', params.from);
+    qs.set('to', params.to);
+  }
+  if (params.excludeIps && params.excludeIps.length > 0) {
+    qs.set('excludeIps', params.excludeIps.join(','));
+  }
   return apiRequest<AnalyticsSessionPage>(`/admin/analytics/sessions?${qs}`);
 }
 

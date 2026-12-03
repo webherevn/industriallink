@@ -1,5 +1,6 @@
-import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Param, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Request } from 'express';
 import { UserRole } from '@industriallink/contracts';
 import { JwtAuthGuard } from '../../shared/security/jwt-auth.guard';
 import { Roles } from '../../shared/security/roles.decorator';
@@ -14,6 +15,12 @@ import { AnalyticsService } from './analytics.service';
 export class AnalyticsAdminController {
   constructor(private readonly analytics: AnalyticsService) {}
 
+  @Get('my-ip')
+  @ApiOperation({ summary: 'Lấy IP hiện tại của SuperAdmin để loại trừ lưu lượng nội bộ' })
+  myIp(@Req() req: Request) {
+    return this.analytics.getClientIp(req);
+  }
+
   @Get('overview')
   @ApiOperation({ summary: 'Tổng quan lượt truy cập' })
   overview(
@@ -21,8 +28,22 @@ export class AnalyticsAdminController {
     @Query('segment') segment?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('excludeIps') excludeIps?: string,
   ) {
-    return this.analytics.overview(range, segment, from, to);
+    return this.analytics.overview(range, segment, from, to, excludeIps);
+  }
+
+  @Get('page-detail')
+  @ApiOperation({ summary: 'Phân tích chuyên sâu theo từng đường dẫn (Page Drill-down)' })
+  pageDetail(
+    @Query('path') path: string,
+    @Query('range') range?: string,
+    @Query('segment') segment?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('excludeIps') excludeIps?: string,
+  ) {
+    return this.analytics.pageDetail({ path, range, segment, from, to, excludeIps });
   }
 
   @Get('realtime')
@@ -39,8 +60,22 @@ export class AnalyticsAdminController {
     @Query('segment') segment?: string,
     @Query('device') device?: string,
     @Query('engaged') engaged?: string,
+    @Query('range') range?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('excludeIps') excludeIps?: string,
   ) {
-    return this.analytics.sessions(page, q, segment, device, engaged);
+    return this.analytics.sessions(
+      page,
+      q,
+      segment,
+      device,
+      engaged,
+      range,
+      from,
+      to,
+      excludeIps,
+    );
   }
 
   @Get('sessions/:sessionId')

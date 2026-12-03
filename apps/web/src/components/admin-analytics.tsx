@@ -4,24 +4,30 @@ import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
   Activity,
+  ArrowRight,
   Briefcase,
   Calendar,
   Clock,
   Download,
+  ExternalLink,
   Globe,
   Layers,
   Monitor,
+  ShieldBan,
   Smartphone,
   Tablet,
   TrendingUp,
   Users,
+  X,
 } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AdminShell } from '@/components/admin-shell';
 import { Button, Card, Input, Select } from '@/components/ui';
 import { ApiError } from '@/lib/api';
 import {
+  fetchAnalyticsMyIp,
   fetchAnalyticsOverview,
+  fetchAnalyticsPageDetail,
   fetchAnalyticsRealtime,
   fetchAnalyticsSession,
   fetchAnalyticsSessions,
@@ -32,6 +38,7 @@ import {
   type AnalyticsSegment,
   type AnalyticsSeriesPoint,
 } from '@/lib/admin-analytics';
+import { siteUrl } from '@/lib/public-paths';
 
 const RANGES: Array<{ id: AnalyticsRange; label: string }> = [
   { id: 'today', label: 'Hôm nay' },
@@ -513,6 +520,7 @@ function FunnelCard({
   accentClass: string;
 }) {
   const top = Math.max(1, steps[0]?.count ?? 0);
+  const scaleMax = Math.max(1, ...steps.map((s) => s.count));
   return (
     <Card className="admin-dash-card !p-5">
       <div className="flex items-start justify-between gap-2">
@@ -526,7 +534,7 @@ function FunnelCard({
         {steps.length >= 2 && (steps[0]?.count ?? 0) > 0 ? (
           <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-100">
             Chuyển đổi cuối:{' '}
-            {Math.round(((steps[steps.length - 1]!.count / top) * 1000)) / 10}%
+            {Math.min(100, Math.round((steps[steps.length - 1]!.count / top) * 1000) / 10)}%
           </span>
         ) : null}
       </div>
@@ -539,8 +547,9 @@ function FunnelCard({
               ? 100
               : prevCount > 0
                 ? Math.round((s.count / prevCount) * 1000) / 10
-                : 0;
-          const widthPct = s.count > 0 ? Math.max(6, Math.round((s.count / top) * 100)) : 0;
+                : null;
+          const widthPct =
+            s.count > 0 ? Math.min(100, Math.max(6, Math.round((s.count / scaleMax) * 100))) : 0;
           return (
             <div key={s.step}>
               <div className="flex items-baseline justify-between gap-2 text-xs">
@@ -556,7 +565,11 @@ function FunnelCard({
                   </span>
                   {idx > 0 ? (
                     <span className="ml-1.5 text-[11px] font-medium text-slate-400">
-                      ({stepRate}% từ bước {idx})
+                      {stepRate !== null
+                        ? `(${stepRate}% từ bước ${idx})`
+                        : s.count > 0
+                          ? '(từ tài khoản sẵn có)'
+                          : '(0%)'}
                     </span>
                   ) : null}
                 </span>
@@ -667,6 +680,9 @@ function HeatmapCard({ cells }: { cells: AnalyticsHeatmapCell[] }) {
   );
 }
 
+const EXCLUDE_IPS_KEY = 'inlink_analytics_exclude_ips';
+const EXCLUDE_ON_KEY = 'inlink_analytics_exclude_on';
+
 export function AdminAnalyticsPage() {
   const [range, setRange] = useState<AnalyticsRange>('7d');
   const [segment, setSegment] = useState<AnalyticsSegment>('all');
@@ -677,6 +693,15 @@ export function AdminAnalyticsPage() {
   const [techTab, setTechTab] = useState<'device' | 'browser' | 'os'>('device');
   const [pageTab, setPageTab] = useState<'all' | 'jobs' | 'blog' | 'company'>('all');
 
+  // Internal IP exclusion (saved in localStorage)
+  const [excludeIps, setExcludeIps] = useState<string[]>([]);
+  const [excludeEnabled, setExcludeEnabled] = useState(false);
+  const [ipModalOpen, setIpModalOpen] = useState(false);
+  const [ipInput, setIpInput] = useState('');
+
+  // Page Drill-down Drawer
+  const [drillPath, setDrillPath] = useState<string | null>(null);
+
   const [qInput, setQInput] = useState('');
   const [q, setQ] = useState('');
   const [sessionDevice, setSessionDevice] = useState('');
@@ -684,14 +709,57 @@ export function AdminAnalyticsPage() {
   const [page, setPage] = useState(1);
   const [openId, setOpenId] = useState<string | null>(null);
 
+  useEffect(() => {
+    try {
+      const savedIps = window.localStorage.getItem(EXCLUDE_IPS_KEY);
+      const savedOn = window.localStorage.getItem(EXCLUDE_ON_KEY);
+      if (savedIps) {
+        const parsed = JSON.parse(savedIps);
+        if (Array.isArray(parsed)) setExcludeIps(parsed.filter((x) => typeof x === 'string'));
+      }
+      if (savedOn === '1') setExcludeEnabled(true);
+    } catch {
+      // ignore storage error
+    }
+  }, []);
+
+  function saveExcludeIps(nextIps: string[], nextOn = excludeEnabled) {
+    const clean = [...new Set(nextIps.map((s) => s.trim()).filter(Boolean))].slice(0, 20);
+    setExcludeIps(clean);
+    setExcludeEnabled(nextOn);
+    try {
+      window.localStorage.setItem(EXCLUDE_IPS_KEY, JSON.stringify(clean));
+      window.localStorage.setItem(EXCLUDE_ON_KEY, nextOn ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }
+
+  const activeExcludeIps = excludeEnabled ? excludeIps : [];
+  const excludeKey = activeExcludeIps.join(',');
+
+  const myIpQuery = useQuery({
+    queryKey: ['admin-analytics-my-ip'],
+    queryFn: fetchAnalyticsMyIp,
+    staleTime: 5 * 60_000,
+  });
+
   const overview = useQuery({
-    queryKey: ['admin-analytics', range, segment, range === 'custom' ? customFrom : '', range === 'custom' ? customTo : ''],
+    queryKey: [
+      'admin-analytics',
+      range,
+      segment,
+      range === 'custom' ? customFrom : '',
+      range === 'custom' ? customTo : '',
+      excludeKey,
+    ],
     queryFn: () =>
       fetchAnalyticsOverview({
         range,
         segment,
         from: range === 'custom' ? customFrom : undefined,
         to: range === 'custom' ? customTo : undefined,
+        excludeIps: activeExcludeIps,
       }),
     refetchInterval: 30_000,
   });
@@ -701,8 +769,30 @@ export function AdminAnalyticsPage() {
     refetchInterval: 5_000,
   });
   const sessions = useQuery({
-    queryKey: ['admin-analytics-sessions', page, q, segment, sessionDevice, engagedOnly],
-    queryFn: () => fetchAnalyticsSessions(page, q, segment, sessionDevice, engagedOnly),
+    queryKey: [
+      'admin-analytics-sessions',
+      page,
+      q,
+      segment,
+      sessionDevice,
+      engagedOnly,
+      range,
+      range === 'custom' ? customFrom : '',
+      range === 'custom' ? customTo : '',
+      excludeKey,
+    ],
+    queryFn: () =>
+      fetchAnalyticsSessions({
+        page,
+        q,
+        segment,
+        device: sessionDevice,
+        engagedOnly,
+        range,
+        from: range === 'custom' ? customFrom : undefined,
+        to: range === 'custom' ? customTo : undefined,
+        excludeIps: activeExcludeIps,
+      }),
     refetchInterval: 15_000,
   });
   const detail = useQuery({
@@ -710,6 +800,32 @@ export function AdminAnalyticsPage() {
     queryFn: () => fetchAnalyticsSession(openId as string),
     enabled: Boolean(openId),
   });
+  const pageDetailQuery = useQuery({
+    queryKey: [
+      'admin-analytics-page-detail',
+      drillPath,
+      range,
+      segment,
+      range === 'custom' ? customFrom : '',
+      range === 'custom' ? customTo : '',
+      excludeKey,
+    ],
+    queryFn: () =>
+      fetchAnalyticsPageDetail({
+        path: drillPath!,
+        range,
+        segment,
+        from: range === 'custom' ? customFrom : undefined,
+        to: range === 'custom' ? customTo : undefined,
+        excludeIps: activeExcludeIps,
+      }),
+    enabled: Boolean(drillPath),
+  });
+
+  useEffect(() => {
+    setPage(1);
+    setOpenId(null);
+  }, [range, customFrom, customTo, excludeKey]);
 
   const error = overview.error || realtime.error || sessions.error;
   const denied = error instanceof ApiError && error.status === 403;
@@ -879,13 +995,29 @@ export function AdminAnalyticsPage() {
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             {stats ? (
               <span className="text-[11px] text-slate-400">
                 Kỳ đang xem: {new Date(stats.from).toLocaleDateString('vi-VN')} –{' '}
                 {new Date(new Date(stats.to).getTime() - 1000).toLocaleDateString('vi-VN')}
               </span>
             ) : null}
+            <button
+              type="button"
+              onClick={() => setIpModalOpen(true)}
+              className={clsx(
+                'inline-flex h-8 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition',
+                excludeEnabled && excludeIps.length > 0
+                  ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-100'
+                  : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50',
+              )}
+              title="Loại trừ IP văn phòng / Admin để số liệu khách hàng sạch 100%"
+            >
+              <ShieldBan className="h-3.5 w-3.5" />
+              {excludeEnabled && excludeIps.length > 0
+                ? `Đang lọc ${excludeIps.length} IP nội bộ`
+                : 'Lọc IP nội bộ'}
+            </button>
             <Button
               type="button"
               variant="outline"
@@ -1396,11 +1528,16 @@ export function AdminAnalyticsPage() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredTopPages.slice(0, 15).map((row) => (
-                      <tr key={row.path} className="admin-dash-row">
+                      <tr
+                        key={row.path}
+                        onClick={() => setDrillPath(row.path)}
+                        className="admin-dash-row cursor-pointer transition hover:bg-[#FFF8F1]/60"
+                        title="Bấm để xem phân tích chi tiết riêng cho trang này"
+                      >
                         <td className="px-5 py-3">
                           {row.title ? (
                             <>
-                              <p className="max-w-xl truncate font-semibold text-[#072348]">
+                              <p className="max-w-xl truncate font-semibold text-[#072348] hover:text-[#E8872A]">
                                 {row.title}
                               </p>
                               <p className="max-w-xl truncate font-mono text-[11px] text-slate-400">
@@ -1408,7 +1545,7 @@ export function AdminAnalyticsPage() {
                               </p>
                             </>
                           ) : (
-                            <p className="max-w-xl truncate font-medium text-[#072348]">
+                            <p className="max-w-xl truncate font-medium text-[#072348] hover:text-[#E8872A]">
                               {row.path}
                             </p>
                           )}
@@ -1449,11 +1586,13 @@ export function AdminAnalyticsPage() {
 
             {/* Sessions List */}
             <div>
-              <div className="flex flex-wrap items-end justify-between gap-3">
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                 <div>
-                  <p className="text-sm font-semibold text-[#072348]">Phiên truy cập gần đây</p>
+                  <p className="text-sm font-semibold text-[#072348]">
+                    Phiên truy cập trong kỳ ({sessions.data?.total ?? 0} phiên)
+                  </p>
                   <p className="mt-0.5 text-xs text-slate-400">
-                    Mở một phiên để xem IP, trình duyệt và hành trình di chuyển chi tiết
+                    Đồng bộ theo khoảng thời gian &amp; phân khúc đang chọn · Mở một phiên để xem IP và hành trình
                   </p>
                 </div>
                 <form
@@ -1465,12 +1604,13 @@ export function AdminAnalyticsPage() {
                     setQ(qInput.trim());
                   }}
                 >
-                  <Input
-                    className="w-56"
-                    placeholder="Lọc đường dẫn, nguồn, IP…"
-                    value={qInput}
-                    onChange={(event) => setQInput(event.target.value)}
-                  />
+                  <div className="w-52">
+                    <Input
+                      placeholder="Đường dẫn, nguồn, IP…"
+                      value={qInput}
+                      onChange={(event) => setQInput(event.target.value)}
+                    />
+                  </div>
                   <div className="w-36">
                     <Select
                       value={sessionDevice}
@@ -1486,7 +1626,7 @@ export function AdminAnalyticsPage() {
                       <option value="tablet">Máy tính bảng</option>
                     </Select>
                   </div>
-                  <label className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600">
+                  <label className="flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600">
                     <input
                       type="checkbox"
                       checked={engagedOnly}
@@ -1499,7 +1639,7 @@ export function AdminAnalyticsPage() {
                     />
                     Chỉ phiên tương tác
                   </label>
-                  <Button type="submit" className="!rounded-xl !bg-[#072348] hover:!bg-[#0c3a72]">
+                  <Button type="submit" className="h-10 shrink-0 !rounded-xl !bg-[#072348] px-4 hover:!bg-[#0c3a72]">
                     Lọc
                   </Button>
                 </form>
@@ -1671,6 +1811,284 @@ export function AdminAnalyticsPage() {
           </>
         )}
       </div>
+
+      {/* Page Drill-down Drawer */}
+      {drillPath ? (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
+          onClick={() => setDrillPath(null)}
+        >
+          <div
+            className="flex h-full w-full max-w-xl flex-col bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#E8872A]">
+                  Phân tích chi tiết trang (Drill-down)
+                </p>
+                <h2 className="mt-0.5 truncate text-base font-bold text-[#072348]">
+                  {pageDetailQuery.data?.title || drillPath}
+                </h2>
+                <p className="truncate font-mono text-xs text-slate-400">{drillPath}</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Đóng"
+                onClick={() => setDrillPath(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5 text-sm">
+              {pageDetailQuery.isLoading ? (
+                <div className="space-y-3">
+                  <div className="admin-dash-skel h-20 rounded-xl" />
+                  <div className="admin-dash-skel h-32 rounded-xl" />
+                </div>
+              ) : pageDetailQuery.data ? (
+                <>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                      <p className="text-[10px] font-semibold uppercase text-slate-400">Lượt xem</p>
+                      <p className="mt-1 text-lg font-bold text-[#072348]">
+                        {pageDetailQuery.data.pageviews.toLocaleString('vi-VN')}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                      <p className="text-[10px] font-semibold uppercase text-slate-400">Người dùng</p>
+                      <p className="mt-1 text-lg font-bold text-[#072348]">
+                        {pageDetailQuery.data.visitors.toLocaleString('vi-VN')}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                      <p className="text-[10px] font-semibold uppercase text-slate-400">Thời gian TB</p>
+                      <p className="mt-1 text-lg font-bold text-[#072348]">
+                        {pageDetailQuery.data.avgDurationMs > 0
+                          ? formatDuration(pageDetailQuery.data.avgDurationMs)
+                          : '—'}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                      <p className="text-[10px] font-semibold uppercase text-slate-400">Tỷ lệ thoát</p>
+                      <p className="mt-1 text-lg font-bold text-[#072348]">
+                        {pageDetailQuery.data.bounceRate !== null
+                          ? `${pageDetailQuery.data.bounceRate}%`
+                          : '—'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Mini trend bar chart for this page */}
+                  <div className="rounded-2xl border border-slate-100 bg-white p-4">
+                    <p className="text-xs font-semibold text-[#072348]">
+                      Xu hướng lượt xem riêng trang này
+                    </p>
+                    {(() => {
+                      const pts = pageDetailQuery.data.series;
+                      const maxPv = Math.max(1, ...pts.map((p) => p.pageviews));
+                      return (
+                        <div className="mt-3 flex h-24 items-end gap-1">
+                          {pts.map((p) => (
+                            <div
+                              key={p.label}
+                              className="flex min-w-0 flex-1 flex-col items-center justify-end gap-1"
+                              title={`${p.label}: ${p.pageviews} lượt xem (${p.visitors} người)`}
+                            >
+                              <div
+                                className="w-full rounded-t bg-[#E8872A]"
+                                style={{
+                                  height: `${p.pageviews > 0 ? Math.max(8, Math.round((p.pageviews / maxPv) * 72)) : 2}px`,
+                                  opacity: p.pageviews > 0 ? 1 : 0.2,
+                                }}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Sources bringing traffic to this page */}
+                  <div className="rounded-2xl border border-slate-100 bg-white p-4">
+                    <p className="text-xs font-semibold text-[#072348]">
+                      Nguồn đưa khách vào trang này
+                    </p>
+                    <div className="mt-3">
+                      <ShareList
+                        empty="Chưa có dữ liệu nguồn."
+                        showPercent
+                        rows={pageDetailQuery.data.sources.map((s) => ({
+                          label: s.source,
+                          value: s.sessions,
+                        }))}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Next pages users navigated to */}
+                  <div className="rounded-2xl border border-slate-100 bg-white p-4">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-[#072348]">
+                      <ArrowRight className="h-3.5 w-3.5 text-[#E8872A]" />
+                      Khách đi tiếp sang trang nào? (Next Pages)
+                    </p>
+                    <div className="mt-3">
+                      <ShareList
+                        empty="Chưa có trang tiếp theo (khách dừng ở trang này hoặc thoát)."
+                        barClass="bg-[#072348]"
+                        rows={pageDetailQuery.data.nextPages.map((np) => ({
+                          label: np.path,
+                          value: np.sessions,
+                        }))}
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <p className="text-sm text-rose-600">Không tải được chi tiết trang.</p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50 px-5 py-3">
+              <a
+                href={`${siteUrl()}${drillPath}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0B468C] hover:underline"
+              >
+                Mở trang này trên website <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+              <Button type="button" variant="outline" onClick={() => setDrillPath(null)}>
+                Đóng
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Internal IP Exclusion Modal */}
+      {ipModalOpen ? (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
+          onClick={() => setIpModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-[#072348]">
+                  Loại trừ IP nội bộ (Internal Traffic)
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Loại bỏ lượt truy cập từ IP văn phòng / Admin để số liệu khách hàng sạch 100%.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIpModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <label className="mt-4 flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-[#072348]">
+              <span>Bật bộ lọc loại trừ IP nội bộ</span>
+              <input
+                type="checkbox"
+                checked={excludeEnabled}
+                onChange={(e) => saveExcludeIps(excludeIps, e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 accent-[#072348]"
+              />
+            </label>
+
+            {myIpQuery.data?.ip ? (
+              <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-[#FFD0A3] bg-[#FFF8F1] px-3.5 py-2.5 text-xs">
+                <div>
+                  <p className="text-slate-500">IP hiện tại của bạn</p>
+                  <p className="font-mono font-bold text-[#072348]">{myIpQuery.data.ip}</p>
+                </div>
+                {excludeIps.includes(myIpQuery.data.ip) ? (
+                  <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
+                    Đã có trong danh sách
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => saveExcludeIps([...excludeIps, myIpQuery.data!.ip!], true)}
+                    className="rounded-lg bg-[#072348] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0B468C]"
+                  >
+                    + Loại trừ IP này
+                  </button>
+                )}
+              </div>
+            ) : null}
+
+            <form
+              className="mt-3 flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleaned = ipInput.trim();
+                if (!cleaned) return;
+                saveExcludeIps([...excludeIps, cleaned], true);
+                setIpInput('');
+              }}
+            >
+              <Input
+                value={ipInput}
+                onChange={(e) => setIpInput(e.target.value)}
+                placeholder="Nhập thêm IP văn phòng (VD: 113.190.x.x)"
+              />
+              <Button type="submit" variant="outline" className="shrink-0 !rounded-xl">
+                Thêm
+              </Button>
+            </form>
+
+            <div className="mt-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                Danh sách IP đang loại trừ ({excludeIps.length})
+              </p>
+              {excludeIps.length === 0 ? (
+                <p className="mt-1.5 text-xs text-slate-400">Chưa có IP nào.</p>
+              ) : (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {excludeIps.map((ip) => (
+                    <span
+                      key={ip}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 font-mono text-xs font-medium text-slate-700"
+                    >
+                      {ip}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          saveExcludeIps(
+                            excludeIps.filter((x) => x !== ip),
+                            excludeEnabled,
+                          )
+                        }
+                        className="text-slate-400 hover:text-rose-600"
+                        aria-label={`Xoá ${ip}`}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex justify-end">
+              <Button type="button" onClick={() => setIpModalOpen(false)} className="!rounded-xl !bg-[#072348]">
+                Xong
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </AdminShell>
   );
 }
