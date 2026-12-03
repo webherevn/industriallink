@@ -16,20 +16,29 @@ export class AnalyticsAdminController {
 
   @Get('overview')
   @ApiOperation({ summary: 'Tổng quan lượt truy cập' })
-  overview(@Query('range') range?: string) {
-    return this.analytics.overview(range);
+  overview(
+    @Query('range') range?: string,
+    @Query('segment') segment?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.analytics.overview(range, segment, from, to);
   }
 
   @Get('realtime')
-  @ApiOperation({ summary: 'Người đang truy cập (5 phút)' })
+  @ApiOperation({ summary: 'Người đang truy cập (5 phút & 30 phút)' })
   realtime() {
     return this.analytics.realtime();
   }
 
   @Get('sessions')
   @ApiOperation({ summary: 'Danh sách phiên (không kèm IP)' })
-  sessions(@Query('page') page?: string, @Query('q') q?: string) {
-    return this.analytics.sessions(page, q);
+  sessions(
+    @Query('page') page?: string,
+    @Query('q') q?: string,
+    @Query('segment') segment?: string,
+  ) {
+    return this.analytics.sessions(page, q, segment);
   }
 
   @Get('sessions/:sessionId')

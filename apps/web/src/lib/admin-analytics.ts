@@ -1,6 +1,7 @@
 import { apiRequest } from './api';
 
-export type AnalyticsRange = 'today' | '7d' | '30d';
+export type AnalyticsRange = 'today' | 'yesterday' | '7d' | '30d' | '90d' | 'custom';
+export type AnalyticsSegment = 'all' | 'public' | 'portal';
 
 export interface AnalyticsPeriod {
   visitors: number;
@@ -14,23 +15,44 @@ export interface AnalyticsPeriod {
   returningVisitors: number;
 }
 
+export interface AnalyticsSeriesPoint {
+  label: string;
+  visitors: number;
+  pageviews: number;
+  sessions: number;
+  avgDurationMs: number;
+  prevVisitors: number;
+  prevPageviews: number;
+  prevSessions: number;
+  prevAvgDurationMs: number;
+}
+
 export interface AnalyticsOverview extends AnalyticsPeriod {
   range: AnalyticsRange;
+  segment: AnalyticsSegment;
   from: string;
   to: string;
   previous: AnalyticsPeriod;
-  series: Array<{ label: string; visitors: number; pageviews: number }>;
+  series: AnalyticsSeriesPoint[];
   topPages: Array<{ path: string; pageviews: number; visitors: number; avgDurationMs: number }>;
   landings: Array<{ path: string; sessions: number }>;
   exits: Array<{ path: string; sessions: number }>;
   topReferrers: Array<{ source: string; sessions: number }>;
   devices: Array<{ device: string; sessions: number }>;
+  contentGroups: Array<{ group: string; pageviews: number; visitors: number }>;
+  channels: Array<{ channel: string; sessions: number; visitors: number }>;
+  browsers: Array<{ name: string; sessions: number }>;
+  operatingSystems: Array<{ name: string; sessions: number }>;
 }
 
 export interface AnalyticsRealtime {
   activeVisitors: number;
+  active30m: number;
   activeWindowSec: number;
+  pagesWindowMin: number;
   pages: Array<{ path: string; visitors: number }>;
+  perMinute: Array<{ minutesAgo: number; hits: number; visitors: number }>;
+  devices: Array<{ device: string; visitors: number }>;
   updatedAt: string;
 }
 
@@ -67,20 +89,36 @@ export interface AnalyticsSessionDetail {
   hits: Array<{ path: string; title: string | null; createdAt: string; durationMs: number }>;
 }
 
-export function fetchAnalyticsOverview(range: AnalyticsRange): Promise<AnalyticsOverview> {
-  return apiRequest<AnalyticsOverview>(`/admin/analytics/overview?range=${range}`);
+export function fetchAnalyticsOverview(params: {
+  range: AnalyticsRange;
+  segment: AnalyticsSegment;
+  from?: string;
+  to?: string;
+}): Promise<AnalyticsOverview> {
+  const qs = new URLSearchParams({ range: params.range, segment: params.segment });
+  if (params.range === 'custom' && params.from && params.to) {
+    qs.set('from', params.from);
+    qs.set('to', params.to);
+  }
+  return apiRequest<AnalyticsOverview>(`/admin/analytics/overview?${qs}`);
 }
 
 export function fetchAnalyticsRealtime(): Promise<AnalyticsRealtime> {
   return apiRequest<AnalyticsRealtime>('/admin/analytics/realtime');
 }
 
-export function fetchAnalyticsSessions(page: number, q: string): Promise<AnalyticsSessionPage> {
-  const qs = new URLSearchParams({ page: String(page) });
+export function fetchAnalyticsSessions(
+  page: number,
+  q: string,
+  segment: AnalyticsSegment = 'all',
+): Promise<AnalyticsSessionPage> {
+  const qs = new URLSearchParams({ page: String(page), segment });
   if (q) qs.set('q', q);
   return apiRequest<AnalyticsSessionPage>(`/admin/analytics/sessions?${qs}`);
 }
 
 export function fetchAnalyticsSession(sessionId: string): Promise<AnalyticsSessionDetail> {
-  return apiRequest<AnalyticsSessionDetail>(`/admin/analytics/sessions/${encodeURIComponent(sessionId)}`);
+  return apiRequest<AnalyticsSessionDetail>(
+    `/admin/analytics/sessions/${encodeURIComponent(sessionId)}`,
+  );
 }

@@ -12,9 +12,16 @@ const BOT_UA = /bot|crawl|spider|slurp|headless|lighthouse|preview|wget|curl\//i
 const ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
-export type AnalyticsRange = 'today' | '7d' | '30d';
+export type AnalyticsRange = 'today' | 'yesterday' | '7d' | '30d' | '90d' | 'custom';
+export type AnalyticsSegment = 'all' | 'public' | 'portal';
 
-type SeriesRow = { label: string; visitors: number; pageviews: number };
+type SeriesRow = {
+  label: string;
+  visitors: number;
+  pageviews: number;
+  sessions: number;
+  avg_duration_ms: number;
+};
 type PageRow = {
   path: string;
   pageviews: number;
@@ -24,6 +31,10 @@ type PageRow = {
 type PathCountRow = { path: string; sessions: number };
 type SourceRow = { source: string; sessions: number };
 type DeviceRow = { device: string; sessions: number };
+type ContentGroupRow = { group_name: string; pageviews: number; visitors: number };
+type ChannelRow = { channel: string; sessions: number; visitors: number };
+type UaRow = { user_agent: string | null; sessions: number };
+type MinuteRow = { minute_offset: number; hits: number; visitors: number };
 type PeriodRow = {
   visitors: number;
   sessions: number;
@@ -80,17 +91,102 @@ function vnMidnightUtc(dayOffset = 0, now = new Date()): Date {
   return new Date(utcMidnight - VN_OFFSET_MS);
 }
 
-export function analyticsRange(preset: string | undefined, now = new Date()): {
+function parseVnDate(isoDate: string | undefined): Date | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate.trim())) return null;
+  const [y, m, d] = isoDate.trim().split('-').map(Number);
+  if (!y || !m || !d) return null;
+  const utcMidnight = Date.UTC(y, m - 1, d);
+  if (Number.isNaN(utcMidnight)) return null;
+  return new Date(utcMidnight - VN_OFFSET_MS);
+}
+
+export function analyticsRange(
+  preset: string | undefined,
+  fromRaw?: string,
+  toRaw?: string,
+  now = new Date(),
+): {
   key: AnalyticsRange;
   from: Date;
   to: Date;
 } {
-  const key: AnalyticsRange = preset === 'today' || preset === '30d' ? preset : '7d';
   const todayStart = vnMidnightUtc(0, now);
   const tomorrow = vnMidnightUtc(1, now);
-  if (key === 'today') return { key, from: todayStart, to: tomorrow };
-  const days = key === '30d' ? 30 : 7;
-  return { key, from: vnMidnightUtc(1 - days, now), to: tomorrow };
+
+  if (preset === 'custom') {
+    const start = parseVnDate(fromRaw);
+    const endDay = parseVnDate(toRaw);
+    if (start && endDay && endDay.getTime() >= start.getTime()) {
+      const maxSpanMs = 180 * 24 * 60 * 60 * 1000;
+      const clampedStart =
+        endDay.getTime() - start.getTime() > maxSpanMs
+          ? new Date(endDay.getTime() - maxSpanMs)
+          : start;
+      return {
+        key: 'custom',
+        from: clampedStart,
+        to: new Date(endDay.getTime() + 24 * 60 * 60 * 1000),
+      };
+    }
+  }
+
+  if (preset === 'today') return { key: 'today', from: todayStart, to: tomorrow };
+  if (preset === 'yesterday') {
+    return { key: 'yesterday', from: vnMidnightUtc(-1, now), to: todayStart };
+  }
+  if (preset === '30d') return { key: '30d', from: vnMidnightUtc(-29, now), to: tomorrow };
+  if (preset === '90d') return { key: '90d', from: vnMidnightUtc(-89, now), to: tomorrow };
+  return { key: '7d', from: vnMidnightUtc(-6, now), to: tomorrow };
+}
+
+function normalizeSegment(raw: string | undefined): AnalyticsSegment {
+  if (raw === 'public' || raw === 'portal') return raw;
+  return 'all';
+}
+
+function segmentCondition(segment: AnalyticsSegment): Prisma.Sql {
+  if (segment === 'all') return Prisma.sql`TRUE`;
+  const isPortal = Prisma.sql`(
+    path LIKE '/recruiter%'
+    OR path LIKE '/crm%'
+    OR path LIKE '/company%'
+    OR path LIKE '/jobs/manage%'
+    OR path LIKE '/jobs/new%'
+    OR path LIKE '/dashboard%'
+    OR path LIKE '/profile%'
+    OR path LIKE '/ctv%'
+    OR path LIKE '/messages%'
+    OR path LIKE '/tin-nhan%'
+    OR path LIKE '/notifications%'
+    OR path LIKE '/saved-jobs%'
+    OR path LIKE '/progress%'
+    OR path LIKE '/recommended%'
+    OR path LIKE '/cv/%'
+  )`;
+  return segment === 'portal' ? isPortal : Prisma.sql`NOT ${isPortal}`;
+}
+
+function detectBrowser(ua: string | null): string {
+  if (!ua) return 'Khác';
+  if (/Zalo/i.test(ua)) return 'Zalo In-App';
+  if (/FBAN|FBAV|FB_IAB/i.test(ua)) return 'Facebook In-App';
+  if (/coc_coc_browser/i.test(ua)) return 'Cốc Cốc';
+  if (/Edg\//i.test(ua)) return 'Microsoft Edge';
+  if (/OPR\/|Opera/i.test(ua)) return 'Opera';
+  if (/Firefox\//i.test(ua)) return 'Firefox';
+  if (/Chrome\/|CriOS\//i.test(ua)) return 'Chrome';
+  if (/Safari\//i.test(ua)) return 'Safari';
+  return 'Khác';
+}
+
+function detectOs(ua: string | null): string {
+  if (!ua) return 'Khác';
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS';
+  if (/Android/i.test(ua)) return 'Android';
+  if (/Windows/i.test(ua)) return 'Windows';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'macOS';
+  if (/Linux/i.test(ua)) return 'Linux';
+  return 'Khác';
 }
 
 function normalizePath(raw: string): { path: string; search: string } | null {
@@ -211,29 +307,41 @@ export class AnalyticsService {
     return { ok: true };
   }
 
-  async overview(preset: string | undefined) {
-    const range = analyticsRange(preset);
-    const hourMode = range.key === 'today';
+  async overview(
+    preset: string | undefined,
+    segmentRaw?: string,
+    fromRaw?: string,
+    toRaw?: string,
+  ) {
+    const range = analyticsRange(preset, fromRaw, toRaw);
+    const segment = normalizeSegment(segmentRaw);
+    const segWhere = segmentCondition(segment);
+    const span = range.to.getTime() - range.from.getTime();
+    const hourMode = range.key === 'today' || range.key === 'yesterday' || span <= 24 * 60 * 60 * 1000;
     const bucket = hourMode
       ? Prisma.sql`to_char(date_trunc('hour', (created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh'), 'HH24:00')`
       : Prisma.sql`to_char(date_trunc('day', (created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh'), 'DD/MM')`;
 
-    const span = range.to.getTime() - range.from.getTime();
     const previous = { from: new Date(range.from.getTime() - span), to: range.from };
 
-    const [current, prior, series, topPages, landings, exits, topReferrers, devices] = await Promise.all([
-      this.periodStats(range.from, range.to),
-      this.periodStats(previous.from, previous.to),
-      this.prisma.$queryRaw<SeriesRow[]>`
-        SELECT
-          ${bucket} AS label,
-          COUNT(DISTINCT visitor_id)::int AS visitors,
-          COUNT(*)::int AS pageviews
-        FROM shared.analytics_hit
-        WHERE created_at >= ${range.from} AND created_at < ${range.to}
-        GROUP BY 1
-        ORDER BY 1
-      `,
+    const [
+      current,
+      prior,
+      series,
+      priorSeries,
+      topPages,
+      landings,
+      exits,
+      topReferrers,
+      devices,
+      contentGroups,
+      channels,
+      uaRows,
+    ] = await Promise.all([
+      this.periodStats(range.from, range.to, segWhere),
+      this.periodStats(previous.from, previous.to, segWhere),
+      this.seriesQuery(range.from, range.to, bucket, segWhere),
+      this.seriesQuery(previous.from, previous.to, bucket, segWhere),
       this.prisma.$queryRaw<PageRow[]>`
         SELECT
           path,
@@ -241,17 +349,17 @@ export class AnalyticsService {
           COUNT(DISTINCT visitor_id)::int AS visitors,
           COALESCE(ROUND(AVG(NULLIF(duration_ms, 0)))::int, 0) AS avg_duration_ms
         FROM shared.analytics_hit
-        WHERE created_at >= ${range.from} AND created_at < ${range.to}
+        WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
         GROUP BY path
         ORDER BY pageviews DESC
-        LIMIT 8
+        LIMIT 15
       `,
-      this.edgePages(range.from, range.to, 'ASC'),
-      this.edgePages(range.from, range.to, 'DESC'),
+      this.edgePages(range.from, range.to, 'ASC', segWhere),
+      this.edgePages(range.from, range.to, 'DESC', segWhere),
       this.prisma.$queryRaw<SourceRow[]>`
         SELECT source, COUNT(DISTINCT session_id)::int AS sessions
         FROM shared.analytics_hit
-        WHERE created_at >= ${range.from} AND created_at < ${range.to}
+        WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
         GROUP BY source
         ORDER BY sessions DESC
         LIMIT 8
@@ -259,19 +367,90 @@ export class AnalyticsService {
       this.prisma.$queryRaw<DeviceRow[]>`
         SELECT device, COUNT(DISTINCT session_id)::int AS sessions
         FROM shared.analytics_hit
-        WHERE created_at >= ${range.from} AND created_at < ${range.to}
+        WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
         GROUP BY device
         ORDER BY sessions DESC
       `,
+      this.prisma.$queryRaw<ContentGroupRow[]>`
+        SELECT
+          CASE
+            WHEN path = '/' THEN 'Trang chủ'
+            WHEN path LIKE '/viec-lam%' OR path = '/search' OR (path LIKE '/jobs/%' AND path NOT LIKE '/jobs/manage%' AND path NOT LIKE '/jobs/new%') THEN 'Tin việc làm'
+            WHEN path LIKE '/cong-ty%' THEN 'Trang công ty'
+            WHEN path LIKE '/blog%' OR path LIKE '/danh-muc%' OR path LIKE '/tac-gia%' OR path LIKE '/trang/%' THEN 'Blog & SEO'
+            WHEN path LIKE '%pricing%' OR path LIKE '/bang-gia%' THEN 'Bảng giá'
+            WHEN path IN ('/login', '/register') THEN 'Đăng nhập / Đăng ký'
+            WHEN path LIKE '/recruiter%' OR path LIKE '/company%' OR path LIKE '/jobs/manage%' OR path LIKE '/jobs/new%' OR path LIKE '/dashboard%' OR path LIKE '/profile%' OR path LIKE '/cv/%' THEN 'Cổng NTD & Ứng viên'
+            WHEN path LIKE '/crm%' OR path LIKE '/ctv%' THEN 'CRM & CTV'
+            ELSE 'Khác'
+          END AS group_name,
+          COUNT(*)::int AS pageviews,
+          COUNT(DISTINCT visitor_id)::int AS visitors
+        FROM shared.analytics_hit
+        WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
+        GROUP BY 1
+        ORDER BY pageviews DESC
+      `,
+      this.prisma.$queryRaw<ChannelRow[]>`
+        SELECT
+          CASE
+            WHEN source = 'Trực tiếp' THEN 'Direct'
+            WHEN source ILIKE '%google%' OR source ILIKE '%bing%' OR source ILIKE '%coccoc%' OR source ILIKE '%yahoo%' OR source ILIKE '%duckduckgo%' THEN 'Organic Search'
+            WHEN source ILIKE '%zalo%' OR source ILIKE '%facebook%' OR source ILIKE '%fb.%' OR source ILIKE '%threads%' OR source ILIKE '%linkedin%' OR source ILIKE '%tiktok%' OR source ILIKE '%youtube%' OR source ILIKE '%instagram%' OR source ILIKE '%t.co%' THEN 'Social & Zalo'
+            ELSE 'Referral / UTM'
+          END AS channel,
+          COUNT(DISTINCT session_id)::int AS sessions,
+          COUNT(DISTINCT visitor_id)::int AS visitors
+        FROM shared.analytics_hit
+        WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
+        GROUP BY 1
+        ORDER BY sessions DESC
+      `,
+      this.prisma.$queryRaw<UaRow[]>`
+        SELECT user_agent, COUNT(DISTINCT session_id)::int AS sessions
+        FROM shared.analytics_hit
+        WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
+        GROUP BY user_agent
+        LIMIT 500
+      `,
     ]);
+
+    const browserCounts = new Map<string, number>();
+    const osCounts = new Map<string, number>();
+    for (const row of uaRows) {
+      const count = num(row.sessions);
+      const b = detectBrowser(row.user_agent);
+      const os = detectOs(row.user_agent);
+      browserCounts.set(b, (browserCounts.get(b) ?? 0) + count);
+      osCounts.set(os, (osCounts.get(os) ?? 0) + count);
+    }
+    const browsers = [...browserCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([name, sessions]) => ({ name, sessions }));
+    const operatingSystems = [...osCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([name, sessions]) => ({ name, sessions }));
+
+    const currentFilled = this.fillSeries(range, series, hourMode);
+    const prevFilled = this.fillSeries({ ...previous, key: range.key }, priorSeries, hourMode, true);
+    const mergedSeries = currentFilled.map((pt, idx) => ({
+      ...pt,
+      prevVisitors: prevFilled[idx]?.visitors ?? 0,
+      prevPageviews: prevFilled[idx]?.pageviews ?? 0,
+      prevSessions: prevFilled[idx]?.sessions ?? 0,
+      prevAvgDurationMs: prevFilled[idx]?.avgDurationMs ?? 0,
+    }));
 
     return {
       range: range.key,
+      segment,
       from: range.from.toISOString(),
       to: range.to.toISOString(),
       ...current,
       previous: prior,
-      series: this.fillSeries(range, series, hourMode),
+      series: mergedSeries,
       topPages: topPages.map((row) => ({
         path: row.path,
         pageviews: num(row.pageviews),
@@ -288,14 +467,41 @@ export class AnalyticsService {
         device: row.device,
         sessions: num(row.sessions),
       })),
+      contentGroups: contentGroups.map((row) => ({
+        group: row.group_name,
+        pageviews: num(row.pageviews),
+        visitors: num(row.visitors),
+      })),
+      channels: channels.map((row) => ({
+        channel: row.channel,
+        sessions: num(row.sessions),
+        visitors: num(row.visitors),
+      })),
+      browsers,
+      operatingSystems,
     };
   }
 
-  private async periodStats(from: Date, to: Date) {
+  private seriesQuery(from: Date, to: Date, bucket: Prisma.Sql, segWhere: Prisma.Sql) {
+    return this.prisma.$queryRaw<SeriesRow[]>`
+      SELECT
+        ${bucket} AS label,
+        COUNT(DISTINCT visitor_id)::int AS visitors,
+        COUNT(*)::int AS pageviews,
+        COUNT(DISTINCT session_id)::int AS sessions,
+        COALESCE(ROUND(AVG(NULLIF(duration_ms, 0)))::int, 0) AS avg_duration_ms
+      FROM shared.analytics_hit
+      WHERE created_at >= ${from} AND created_at < ${to} AND ${segWhere}
+      GROUP BY 1
+      ORDER BY 1
+    `;
+  }
+
+  private async periodStats(from: Date, to: Date, segWhere: Prisma.Sql) {
     const rows = await this.prisma.$queryRaw<PeriodRow[]>`
       WITH range_hits AS (
         SELECT * FROM shared.analytics_hit
-        WHERE created_at >= ${from} AND created_at < ${to}
+        WHERE created_at >= ${from} AND created_at < ${to} AND ${segWhere}
       ),
       sessions AS (
         SELECT
@@ -320,6 +526,7 @@ export class AnalyticsService {
           SELECT COUNT(*)::int FROM (
             SELECT visitor_id
             FROM shared.analytics_hit
+            WHERE visitor_id IN (SELECT DISTINCT visitor_id FROM range_hits)
             GROUP BY visitor_id
             HAVING MIN(created_at) >= ${from} AND MIN(created_at) < ${to}
           ) newcomers
@@ -341,14 +548,14 @@ export class AnalyticsService {
     };
   }
 
-  private edgePages(from: Date, to: Date, direction: 'ASC' | 'DESC') {
+  private edgePages(from: Date, to: Date, direction: 'ASC' | 'DESC', segWhere: Prisma.Sql) {
     const order = direction === 'ASC' ? Prisma.sql`ASC` : Prisma.sql`DESC`;
     return this.prisma.$queryRaw<PathCountRow[]>`
       SELECT path, COUNT(*)::int AS sessions
       FROM (
         SELECT DISTINCT ON (session_id) path
         FROM shared.analytics_hit
-        WHERE created_at >= ${from} AND created_at < ${to}
+        WHERE created_at >= ${from} AND created_at < ${to} AND ${segWhere}
         ORDER BY session_id, created_at ${order}
       ) edges
       GROUP BY path
@@ -358,38 +565,98 @@ export class AnalyticsService {
   }
 
   async realtime() {
-    const since = new Date(Date.now() - 5 * 60 * 1000);
-    const [active, pages] = await Promise.all([
+    const now = Date.now();
+    const since5m = new Date(now - 5 * 60 * 1000);
+    const since30m = new Date(now - 30 * 60 * 1000);
+    const [active5m, active30m, pages5m, pages30m, minuteRows, devices30m] = await Promise.all([
       this.prisma.$queryRaw<Array<{ visitors: number }>>`
         SELECT COUNT(DISTINCT visitor_id)::int AS visitors
         FROM shared.analytics_hit
-        WHERE created_at >= ${since}
+        WHERE created_at >= ${since5m}
+      `,
+      this.prisma.$queryRaw<Array<{ visitors: number }>>`
+        SELECT COUNT(DISTINCT visitor_id)::int AS visitors
+        FROM shared.analytics_hit
+        WHERE created_at >= ${since30m}
       `,
       this.prisma.$queryRaw<Array<{ path: string; visitors: number }>>`
         SELECT path, COUNT(DISTINCT visitor_id)::int AS visitors
         FROM shared.analytics_hit
-        WHERE created_at >= ${since}
+        WHERE created_at >= ${since5m}
         GROUP BY path
         ORDER BY visitors DESC
         LIMIT 8
       `,
+      this.prisma.$queryRaw<Array<{ path: string; visitors: number }>>`
+        SELECT path, COUNT(DISTINCT visitor_id)::int AS visitors
+        FROM shared.analytics_hit
+        WHERE created_at >= ${since30m}
+        GROUP BY path
+        ORDER BY visitors DESC
+        LIMIT 8
+      `,
+      this.prisma.$queryRaw<MinuteRow[]>`
+        SELECT
+          FLOOR(EXTRACT(EPOCH FROM (NOW() - created_at)) / 60)::int AS minute_offset,
+          COUNT(*)::int AS hits,
+          COUNT(DISTINCT visitor_id)::int AS visitors
+        FROM shared.analytics_hit
+        WHERE created_at >= ${since30m}
+        GROUP BY 1
+      `,
+      this.prisma.$queryRaw<DeviceRow[]>`
+        SELECT device, COUNT(DISTINCT visitor_id)::int AS sessions
+        FROM shared.analytics_hit
+        WHERE created_at >= ${since30m}
+        GROUP BY device
+        ORDER BY sessions DESC
+      `,
     ]);
+
+    const minuteMap = new Map<number, { hits: number; visitors: number }>();
+    for (const row of minuteRows) {
+      minuteMap.set(num(row.minute_offset), { hits: num(row.hits), visitors: num(row.visitors) });
+    }
+    const perMinute = Array.from({ length: 30 }, (_, idx) => {
+      const offset = 29 - idx;
+      const found = minuteMap.get(offset);
+      return {
+        minutesAgo: offset,
+        hits: found?.hits ?? 0,
+        visitors: found?.visitors ?? 0,
+      };
+    });
+
+    const use30mPages = pages5m.length === 0 && pages30m.length > 0;
     return {
-      activeVisitors: num(active[0]?.visitors),
+      activeVisitors: num(active5m[0]?.visitors),
+      active30m: num(active30m[0]?.visitors),
       activeWindowSec: 300,
-      pages: pages.map((row) => ({ path: row.path, visitors: num(row.visitors) })),
+      pagesWindowMin: use30mPages ? 30 : 5,
+      pages: (use30mPages ? pages30m : pages5m).map((row) => ({
+        path: row.path,
+        visitors: num(row.visitors),
+      })),
+      perMinute,
+      devices: devices30m.map((row) => ({
+        device: row.device,
+        visitors: num(row.sessions),
+      })),
       updatedAt: new Date().toISOString(),
     };
   }
 
-  async sessions(pageRaw?: string, qRaw?: string) {
+  async sessions(pageRaw?: string, qRaw?: string, segmentRaw?: string) {
     const page = Math.max(1, Number(pageRaw) || 1);
     const limit = 20;
     const q = (qRaw ?? '').trim().slice(0, 200);
+    const segment = normalizeSegment(segmentRaw);
+    const segWhere = segmentCondition(segment);
     const offset = (page - 1) * limit;
-    const filter = q
-      ? Prisma.sql`WHERE path ILIKE ${likePattern(q)} ESCAPE '\\' OR ip = ${q}`
+    const qFilter = q
+      ? Prisma.sql`AND (path ILIKE ${likePattern(q)} ESCAPE '\\' OR ip = ${q})`
       : Prisma.empty;
+    const filter = Prisma.sql`WHERE ${segWhere} ${qFilter}`;
 
     const [rows, totalRows] = await Promise.all([
       this.prisma.$queryRaw<SessionRow[]>`
@@ -489,18 +756,39 @@ export class AnalyticsService {
     range: { from: Date; to: Date; key: AnalyticsRange },
     rows: SeriesRow[],
     hourMode: boolean,
+    isPrevious = false,
   ) {
-    const map = new Map<string, { visitors: number; pageviews: number }>();
+    const map = new Map<
+      string,
+      { visitors: number; pageviews: number; sessions: number; avgDurationMs: number }
+    >();
     for (const row of rows) {
-      map.set(row.label, { visitors: num(row.visitors), pageviews: num(row.pageviews) });
+      map.set(row.label, {
+        visitors: num(row.visitors),
+        pageviews: num(row.pageviews),
+        sessions: num(row.sessions),
+        avgDurationMs: num(row.avg_duration_ms),
+      });
     }
-    const points: Array<{ label: string; visitors: number; pageviews: number }> = [];
+    const points: Array<{
+      label: string;
+      visitors: number;
+      pageviews: number;
+      sessions: number;
+      avgDurationMs: number;
+    }> = [];
     if (hourMode) {
-      const hours = vnWall().h;
-      for (let hour = 0; hour <= hours; hour += 1) {
+      const maxHour = !isPrevious && range.key === 'today' ? vnWall().h : 23;
+      for (let hour = 0; hour <= maxHour; hour += 1) {
         const label = `${String(hour).padStart(2, '0')}:00`;
         const found = map.get(label);
-        points.push({ label, visitors: found?.visitors ?? 0, pageviews: found?.pageviews ?? 0 });
+        points.push({
+          label,
+          visitors: found?.visitors ?? 0,
+          pageviews: found?.pageviews ?? 0,
+          sessions: found?.sessions ?? 0,
+          avgDurationMs: found?.avgDurationMs ?? 0,
+        });
       }
       return points;
     }
@@ -509,7 +797,13 @@ export class AnalyticsService {
       const wall = vnWall(cursor);
       const label = `${String(wall.d).padStart(2, '0')}/${String(wall.m + 1).padStart(2, '0')}`;
       const found = map.get(label);
-      points.push({ label, visitors: found?.visitors ?? 0, pageviews: found?.pageviews ?? 0 });
+      points.push({
+        label,
+        visitors: found?.visitors ?? 0,
+        pageviews: found?.pageviews ?? 0,
+        sessions: found?.sessions ?? 0,
+        avgDurationMs: found?.avgDurationMs ?? 0,
+      });
       cursor.setTime(cursor.getTime() + 24 * 60 * 60 * 1000);
     }
     return points;
