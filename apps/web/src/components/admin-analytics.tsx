@@ -4,15 +4,19 @@ import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
   Activity,
+  AlertTriangle,
   ArrowRight,
   Briefcase,
   Calendar,
   Clock,
   Download,
   ExternalLink,
+  Gauge,
   Globe,
   Layers,
+  Megaphone,
   Monitor,
+  Search,
   ShieldBan,
   Smartphone,
   Tablet,
@@ -678,6 +682,37 @@ function HeatmapCard({ cells }: { cells: AnalyticsHeatmapCell[] }) {
       </div>
     </Card>
   );
+}
+
+function formatLcp(ms: number | null | undefined): { label: string; tone: string } | null {
+  if (ms === null || ms === undefined || ms <= 0) return null;
+  const sec = Math.round(ms / 100) / 10;
+  if (ms <= 2500) return { label: `${sec}s`, tone: 'bg-emerald-50 text-emerald-700' };
+  if (ms <= 4000) return { label: `${sec}s`, tone: 'bg-amber-50 text-amber-800' };
+  return { label: `${sec}s`, tone: 'bg-rose-50 text-rose-700' };
+}
+
+function vitalBadge(
+  name: 'LCP' | 'INP' | 'CLS',
+  value: number | null | undefined,
+): { display: string; status: string; tone: string } {
+  if (value === null || value === undefined) {
+    return { display: '—', status: 'Chưa đủ mẫu', tone: 'bg-slate-100 text-slate-500' };
+  }
+  if (name === 'LCP') {
+    const sec = Math.round(value / 100) / 10;
+    if (value <= 2500) return { display: `${sec}s`, status: 'Tốt', tone: 'bg-emerald-50 text-emerald-700' };
+    if (value <= 4000) return { display: `${sec}s`, status: 'Cần cải thiện', tone: 'bg-amber-50 text-amber-800' };
+    return { display: `${sec}s`, status: 'Chậm', tone: 'bg-rose-50 text-rose-700' };
+  }
+  if (name === 'INP') {
+    if (value <= 200) return { display: `${value}ms`, status: 'Tốt', tone: 'bg-emerald-50 text-emerald-700' };
+    if (value <= 500) return { display: `${value}ms`, status: 'Cần cải thiện', tone: 'bg-amber-50 text-amber-800' };
+    return { display: `${value}ms`, status: 'Chậm', tone: 'bg-rose-50 text-rose-700' };
+  }
+  if (value <= 0.1) return { display: String(value), status: 'Tốt', tone: 'bg-emerald-50 text-emerald-700' };
+  if (value <= 0.25) return { display: String(value), status: 'Cần cải thiện', tone: 'bg-amber-50 text-amber-800' };
+  return { display: String(value), status: 'Kém', tone: 'bg-rose-50 text-rose-700' };
 }
 
 const EXCLUDE_IPS_KEY = 'inlink_analytics_exclude_ips';
@@ -1450,6 +1485,195 @@ export function AdminAnalyticsPage() {
             {/* 7x24 Peak Hours Heatmap */}
             <HeatmapCard cells={stats?.heatmap ?? []} />
 
+            {/* UTM Campaigns & Internal Site Search */}
+            <div className="grid gap-4 xl:grid-cols-12">
+              <Card className="admin-dash-card overflow-x-auto !p-0 xl:col-span-7">
+                <div className="px-5 pt-5">
+                  <p className="flex items-center gap-1.5 text-sm font-semibold text-[#072348]">
+                    <Megaphone className="h-4 w-4 text-[#E8872A]" />
+                    Hiệu quả Chiến dịch UTM &amp; Nguồn thu hút
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Đo chất lượng từng nguồn / chiến dịch (UTM source · medium · campaign) theo tương tác &amp; thời gian ở lại
+                  </p>
+                </div>
+                {(stats?.utmCampaigns ?? []).length === 0 ? (
+                  <p className="m-5 rounded-[1.15rem] border border-dashed border-slate-200 bg-slate-50 px-3 py-8 text-center text-xs text-slate-400">
+                    Chưa có dữ liệu chiến dịch trong kỳ này.
+                  </p>
+                ) : (
+                  <table className="mt-3 w-full min-w-[540px] text-left text-xs">
+                    <thead>
+                      <tr className="border-y border-slate-100 bg-[#f8fafc] text-[10px] uppercase tracking-wide text-slate-400">
+                        <th className="px-5 py-2.5 font-semibold">Nguồn / Chiến dịch</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 font-semibold">Phiên</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 font-semibold">Người dùng</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 font-semibold">Tương tác</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 font-semibold">Thoát</th>
+                        <th className="whitespace-nowrap px-5 py-2.5 text-right font-semibold">
+                          Thời gian TB
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(stats?.utmCampaigns ?? []).slice(0, 8).map((c) => (
+                        <tr key={c.source} className="admin-dash-row">
+                          <td className="max-w-[220px] truncate px-5 py-2.5 font-semibold text-[#072348]">
+                            {c.source}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-slate-700">
+                            {c.sessions.toLocaleString('vi-VN')}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">
+                            {c.visitors.toLocaleString('vi-VN')}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5">
+                            <span
+                              className={clsx(
+                                'rounded px-1.5 py-0.5 font-semibold',
+                                c.engagementRate >= 60
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-slate-100 text-slate-600',
+                              )}
+                            >
+                              {c.engagementRate}%
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-slate-500">
+                            {c.bounceRate}%
+                          </td>
+                          <td className="whitespace-nowrap px-5 py-2.5 text-right text-slate-600">
+                            {c.avgDurationMs > 0 ? formatDuration(c.avgDurationMs) : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </Card>
+
+              <div className="xl:col-span-5">
+                <Panel
+                  title="Từ khoá tìm kiếm nội bộ (Site Search)"
+                  subtitle="Từ khoá ứng viên gõ trên thanh tìm việc (/search, /viec-lam)"
+                  action={<Search className="h-4 w-4 text-[#E8872A]" />}
+                >
+                  {(stats?.internalSearches ?? []).length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-7 text-center text-xs text-slate-500">
+                      <p className="font-semibold text-[#072348]">
+                        Chưa ghi nhận lượt tìm kiếm từ khoá trong kỳ này
+                      </p>
+                      <p className="mt-1 text-[11px] text-slate-400">
+                        Khi người dùng gõ từ khoá tìm việc tại /search hoặc /viec-lam?q=..., hệ thống sẽ tự động thống kê tại đây.
+                      </p>
+                    </div>
+                  ) : (
+                    <ShareList
+                      empty="Chưa có từ khoá."
+                      barClass="bg-[#0B6BCB]"
+                      rows={(stats?.internalSearches ?? []).map((s) => ({
+                        label: s.keyword,
+                        value: s.searches,
+                        detail: `${s.visitors} người`,
+                      }))}
+                    />
+                  )}
+                </Panel>
+              </div>
+            </div>
+
+            {/* Page Health & Core Web Vitals */}
+            {(() => {
+              const lcp = vitalBadge('LCP', stats?.webVitals?.lcpMs);
+              const inp = vitalBadge('INP', stats?.webVitals?.inpMs);
+              const cls = vitalBadge('CLS', stats?.webVitals?.cls);
+              const riskyPages = (stats?.topPages ?? [])
+                .filter(
+                  (p) =>
+                    p.pageviews >= 2 &&
+                    ((p.bounceRate !== null && p.bounceRate >= 70) ||
+                      (p.avgDurationMs > 0 && p.avgDurationMs < 10_000)),
+                )
+                .slice(0, 6);
+              return (
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <Card className="admin-dash-card !p-5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="flex items-center gap-1.5 text-sm font-semibold text-[#072348]">
+                          <Gauge className="h-4 w-4 text-emerald-600" />
+                          Tốc độ tải trang thực tế (Core Web Vitals · p75)
+                        </p>
+                        <p className="mt-0.5 text-xs text-slate-400">
+                          Đo trực tiếp trên trình duyệt người dùng thật ({stats?.webVitals?.samples ?? 0} mẫu trong kỳ)
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-4 grid grid-cols-3 gap-3">
+                      {[
+                        { name: 'LCP', hint: 'Hiển thị nội dung chính', data: lcp },
+                        { name: 'INP', hint: 'Độ trễ tương tác', data: inp },
+                        { name: 'CLS', hint: 'Ổn định bố cục', data: cls },
+                      ].map((v) => (
+                        <div
+                          key={v.name}
+                          className="rounded-xl border border-slate-100 bg-slate-50/70 p-3"
+                        >
+                          <p className="text-[11px] font-bold text-slate-500">{v.name}</p>
+                          <p className="mt-1 text-xl font-bold text-[#072348]">{v.data.display}</p>
+                          <span
+                            className={clsx(
+                              'mt-1.5 inline-flex rounded-md px-2 py-0.5 text-[10px] font-semibold',
+                              v.data.tone,
+                            )}
+                          >
+                            {v.data.status}
+                          </span>
+                          <p className="mt-1 text-[10px] text-slate-400">{v.hint}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </Card>
+
+                  <Card className="admin-dash-card !p-5">
+                    <p className="flex items-center gap-1.5 text-sm font-semibold text-[#072348]">
+                      <AlertTriangle className="h-4 w-4 text-amber-500" />
+                      Cảnh báo trang rớt khách cao (Thoát ≥ 70% hoặc đọc &lt; 10s)
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      Bấm vào trang để soi sâu nguyên nhân rớt khách &amp; tối ưu CTA / SEO
+                    </p>
+                    {riskyPages.length === 0 ? (
+                      <p className="mt-4 rounded-xl border border-emerald-100 bg-emerald-50/60 px-3.5 py-5 text-center text-xs font-medium text-emerald-700">
+                        Tuyệt vời! Chưa phát hiện trang nào có tỷ lệ rớt khách bất thường trong kỳ này.
+                      </p>
+                    ) : (
+                      <ul className="mt-3 divide-y divide-slate-100">
+                        {riskyPages.map((p) => (
+                          <li
+                            key={p.path}
+                            onClick={() => setDrillPath(p.path)}
+                            className="flex cursor-pointer items-center justify-between gap-3 py-2 text-xs transition hover:bg-[#FFF8F1]/60"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-[#072348]">{p.path}</p>
+                              <p className="text-[11px] text-slate-400">
+                                {p.pageviews} lượt xem · TB{' '}
+                                {p.avgDurationMs > 0 ? formatDuration(p.avgDurationMs) : '—'}
+                              </p>
+                            </div>
+                            <span className="shrink-0 rounded-md bg-rose-50 px-2 py-0.5 font-semibold text-rose-700">
+                              {p.bounceRate !== null ? `Thoát ${p.bounceRate}%` : 'Đọc ngắn'}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Card>
+                </div>
+              );
+            })()}
+
             {/* Landing & Exit Pages */}
             <div className="grid gap-4 lg:grid-cols-2">
               <Panel title="Trang vào (Landing Pages)" subtitle="Trang đầu tiên người dùng truy cập">
@@ -1521,13 +1745,16 @@ export function AdminAnalyticsPage() {
                       <th className="whitespace-nowrap px-4 py-3 font-semibold">Lượt xem</th>
                       <th className="whitespace-nowrap px-4 py-3 font-semibold">Người dùng</th>
                       <th className="whitespace-nowrap px-4 py-3 font-semibold">Thời gian TB</th>
+                      <th className="whitespace-nowrap px-4 py-3 font-semibold">Tốc độ (LCP)</th>
                       <th className="whitespace-nowrap px-5 py-3 text-right font-semibold">
                         Tỷ lệ thoát
                       </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredTopPages.slice(0, 15).map((row) => (
+                    {filteredTopPages.slice(0, 15).map((row) => {
+                      const lcp = formatLcp(row.lcpMs);
+                      return (
                       <tr
                         key={row.path}
                         onClick={() => setDrillPath(row.path)}
@@ -1559,6 +1786,15 @@ export function AdminAnalyticsPage() {
                         <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                           {row.avgDurationMs > 0 ? formatDuration(row.avgDurationMs) : '—'}
                         </td>
+                        <td className="whitespace-nowrap px-4 py-3">
+                          {lcp ? (
+                            <span className={clsx('rounded-md px-2 py-0.5 text-xs font-semibold', lcp.tone)}>
+                              {lcp.label}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
+                        </td>
                         <td className="whitespace-nowrap px-5 py-3 text-right">
                           {row.bounceRate !== null ? (
                             <span
@@ -1578,7 +1814,8 @@ export function AdminAnalyticsPage() {
                           )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               )}

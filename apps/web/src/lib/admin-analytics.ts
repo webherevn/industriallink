@@ -34,6 +34,29 @@ export interface AnalyticsTopPage {
   visitors: number;
   avgDurationMs: number;
   bounceRate: number | null;
+  lcpMs?: number | null;
+}
+
+export interface AnalyticsUtmCampaign {
+  source: string;
+  sessions: number;
+  visitors: number;
+  engagementRate: number;
+  bounceRate: number;
+  avgDurationMs: number;
+}
+
+export interface AnalyticsInternalSearch {
+  keyword: string;
+  searches: number;
+  visitors: number;
+}
+
+export interface AnalyticsWebVitals {
+  lcpMs: number | null;
+  inpMs: number | null;
+  cls: number | null;
+  samples: number;
 }
 
 export interface AnalyticsHeatmapCell {
@@ -69,6 +92,9 @@ export interface AnalyticsOverview extends AnalyticsPeriod {
     candidate: AnalyticsFunnelStep[];
     recruiter: AnalyticsFunnelStep[];
   };
+  utmCampaigns?: AnalyticsUtmCampaign[];
+  internalSearches?: AnalyticsInternalSearch[];
+  webVitals?: AnalyticsWebVitals;
 }
 
 export interface AnalyticsRealtime {

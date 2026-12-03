@@ -36,6 +36,28 @@ type HeatmapRow = {
   hits: number;
   visitors: number;
 };
+type UtmCampaignRow = {
+  source: string;
+  sessions: number;
+  visitors: number;
+  engagement_rate: number | null;
+  bounce_rate: number | null;
+  avg_duration_ms: number;
+};
+type InternalSearchRow = {
+  keyword: string;
+  searches: number;
+  visitors: number;
+};
+type PageLcpRow = {
+  path: string;
+  lcp_p75: number;
+};
+type SiteVitalRow = {
+  name: string;
+  p75: number;
+  samples: number;
+};
 type PathCountRow = { path: string; sessions: number };
 type SourceRow = { source: string; sessions: number };
 type DeviceRow = { device: string; sessions: number };
@@ -235,8 +257,14 @@ function deviceOf(ua: string): 'mobile' | 'tablet' | 'desktop' {
 }
 
 function sourceOf(referrer: string | undefined, search: string): string {
-  const utm = new URLSearchParams(search).get('utm_source')?.trim();
-  if (utm) return utm.slice(0, 200);
+  const params = new URLSearchParams(search);
+  const utmSource = params.get('utm_source')?.trim();
+  const utmMedium = params.get('utm_medium')?.trim();
+  const utmCampaign = params.get('utm_campaign')?.trim();
+  if (utmSource || utmCampaign) {
+    const parts = [utmSource || 'utm', utmMedium, utmCampaign].filter(Boolean);
+    return parts.join(' / ').slice(0, 200);
+  }
   if (!referrer?.trim()) return DIRECT;
   try {
     const host = new URL(referrer).hostname.replace(/^www\./, '').toLowerCase();
@@ -245,6 +273,19 @@ function sourceOf(referrer: string | undefined, search: string): string {
   } catch {
     return DIRECT;
   }
+}
+
+function extractSearchKeyword(path: string, search: string): string | null {
+  if (
+    !search ||
+    !(path === '/search' || path.startsWith('/viec-lam') || path === '/jobs')
+  ) {
+    return null;
+  }
+  const params = new URLSearchParams(search);
+  const kw = (params.get('q') || params.get('keyword') || params.get('k') || '').trim();
+  if (kw.length < 2) return null;
+  return kw.replace(/[\[\]]/g, '').slice(0, 100);
 }
 
 function clientIp(req: Request): string | null {
@@ -301,12 +342,18 @@ export class AnalyticsService {
     });
     if (duplicate) return { ok: true };
 
+    const searchKw = extractSearchKeyword(parsed.path, parsed.search);
+    const rawTitle = dto.title?.trim() || '';
+    const storedTitle = searchKw
+      ? `[search:${searchKw}] ${rawTitle}`.trim().slice(0, 300)
+      : rawTitle.slice(0, 300) || null;
+
     await this.prisma.analyticsHit.create({
       data: {
         visitorId: dto.visitorId,
         sessionId: dto.sessionId,
         path: parsed.path,
-        title: dto.title?.trim().slice(0, 300) || null,
+        title: storedTitle,
         referrer: dto.referrer?.trim().slice(0, 500) || null,
         source: sourceOf(dto.referrer, parsed.search),
         ip: clientIp(req),
@@ -364,6 +411,10 @@ export class AnalyticsService {
       uaRows,
       heatmapRows,
       funnels,
+      utmCampaignRows,
+      internalSearchRows,
+      pageLcpRows,
+      siteVitalRows,
     ] = await Promise.all([
       this.periodStats(range.from, range.to, segWhere),
       this.periodStats(previous.from, previous.to, segWhere),
@@ -473,6 +524,69 @@ export class AnalyticsService {
         GROUP BY 1, 2
       `,
       this.conversionFunnels(range.from, range.to, segWhere, ipExcludeCondition(excludeIps)),
+      this.prisma.$queryRaw<UtmCampaignRow[]>`
+        WITH range_hits AS (
+          SELECT session_id, visitor_id, source, duration_ms, created_at
+          FROM shared.analytics_hit
+          WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
+        ),
+        sess AS (
+          SELECT
+            session_id,
+            (ARRAY_AGG(visitor_id ORDER BY created_at ASC))[1] AS visitor_id,
+            (ARRAY_AGG(source ORDER BY created_at ASC))[1] AS source,
+            COUNT(*)::int AS pv,
+            GREATEST(
+              COALESCE(SUM(duration_ms), 0),
+              EXTRACT(EPOCH FROM (MAX(created_at) - MIN(created_at))) * 1000
+            ) AS engaged_ms
+          FROM range_hits
+          GROUP BY session_id
+        )
+        SELECT
+          source,
+          COUNT(*)::int AS sessions,
+          COUNT(DISTINCT visitor_id)::int AS visitors,
+          (COUNT(*) FILTER (WHERE pv >= 2 OR engaged_ms >= 10000))::float / NULLIF(COUNT(*), 0) AS engagement_rate,
+          (COUNT(*) FILTER (WHERE pv = 1))::float / NULLIF(COUNT(*), 0) AS bounce_rate,
+          COALESCE(ROUND(AVG(engaged_ms))::int, 0) AS avg_duration_ms
+        FROM sess
+        GROUP BY source
+        ORDER BY sessions DESC
+        LIMIT 12
+      `,
+      this.prisma.$queryRaw<InternalSearchRow[]>`
+        SELECT
+          LOWER(SUBSTRING(title FROM '^\\[search:([^\\]]+)\\]')) AS keyword,
+          COUNT(*)::int AS searches,
+          COUNT(DISTINCT visitor_id)::int AS visitors
+        FROM shared.analytics_hit
+        WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
+          AND title LIKE '[search:%'
+        GROUP BY 1
+        HAVING SUBSTRING(title FROM '^\\[search:([^\\]]+)\\]') IS NOT NULL
+        ORDER BY searches DESC
+        LIMIT 15
+      `,
+      this.prisma.$queryRaw<PageLcpRow[]>`
+        SELECT
+          path,
+          ROUND(PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY value))::int AS lcp_p75
+        FROM shared.web_vital_sample
+        WHERE created_at >= ${range.from} AND created_at < ${range.to}
+          AND name = 'LCP'
+        GROUP BY path
+      `,
+      this.prisma.$queryRaw<SiteVitalRow[]>`
+        SELECT
+          name,
+          PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY value)::float AS p75,
+          COUNT(*)::int AS samples
+        FROM shared.web_vital_sample
+        WHERE created_at >= ${range.from} AND created_at < ${range.to}
+          AND name IN ('LCP', 'INP', 'CLS')
+        GROUP BY name
+      `,
     ]);
 
     const browserCounts = new Map<string, number>();
@@ -503,6 +617,15 @@ export class AnalyticsService {
       prevAvgDurationMs: prevFilled[idx]?.avgDurationMs ?? 0,
     }));
 
+    const lcpByPath = new Map<string, number>(
+      pageLcpRows.map((r) => [r.path, num(r.lcp_p75)]),
+    );
+    const vitalByName = new Map<string, { p75: number; samples: number }>(
+      siteVitalRows.map((r) => [r.name, { p75: num(r.p75), samples: num(r.samples) }]),
+    );
+    const cleanTitle = (t: string | null) =>
+      t ? t.replace(/^\[search:[^\]]+\]\s*/i, '').trim() || null : null;
+
     return {
       range: range.key,
       segment,
@@ -513,7 +636,7 @@ export class AnalyticsService {
       series: mergedSeries,
       topPages: topPages.map((row) => ({
         path: row.path,
-        title: row.title || null,
+        title: cleanTitle(row.title),
         pageviews: num(row.pageviews),
         visitors: num(row.visitors),
         avgDurationMs: num(row.avg_duration_ms),
@@ -521,6 +644,7 @@ export class AnalyticsService {
           row.bounce_rate !== null && row.bounce_rate !== undefined
             ? Math.round(num(row.bounce_rate) * 1000) / 10
             : null,
+        lcpMs: lcpByPath.get(row.path) ?? null,
       })),
       landings: landings.map((row) => ({ path: row.path, sessions: num(row.sessions) })),
       exits: exits.map((row) => ({ path: row.path, sessions: num(row.sessions) })),
@@ -551,6 +675,30 @@ export class AnalyticsService {
         visitors: num(row.visitors),
       })),
       funnels,
+      utmCampaigns: utmCampaignRows.map((row) => ({
+        source: row.source,
+        sessions: num(row.sessions),
+        visitors: num(row.visitors),
+        engagementRate: Math.round(num(row.engagement_rate) * 1000) / 10,
+        bounceRate: Math.round(num(row.bounce_rate) * 1000) / 10,
+        avgDurationMs: num(row.avg_duration_ms),
+      })),
+      internalSearches: internalSearchRows
+        .filter((row) => Boolean(row.keyword))
+        .map((row) => ({
+          keyword: row.keyword,
+          searches: num(row.searches),
+          visitors: num(row.visitors),
+        })),
+      webVitals: {
+        lcpMs: vitalByName.has('LCP') ? Math.round(vitalByName.get('LCP')!.p75) : null,
+        inpMs: vitalByName.has('INP') ? Math.round(vitalByName.get('INP')!.p75) : null,
+        cls: vitalByName.has('CLS') ? Math.round(vitalByName.get('CLS')!.p75 * 1000) / 1000 : null,
+        samples:
+          (vitalByName.get('LCP')?.samples ?? 0) +
+          (vitalByName.get('INP')?.samples ?? 0) +
+          (vitalByName.get('CLS')?.samples ?? 0),
+      },
     };
   }
 
