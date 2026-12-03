@@ -15,7 +15,13 @@ import { bounceIfWrongHost, goToPublicApp, publicSiteUrl } from '@/lib/hosts';
 
 const ADMIN_SIDEBAR_SCROLL_KEY = 'inlink_admin_sidebar_scroll';
 
-export function AdminShell({ children }: { children: ReactNode }) {
+export function AdminShell({
+  children,
+  fullWidth = false,
+}: {
+  children: ReactNode;
+  fullWidth?: boolean;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -259,7 +265,12 @@ export function AdminShell({ children }: { children: ReactNode }) {
             <ExternalLink className="h-3.5 w-3.5 text-[#E8872A]" />
           </a>
         </header>
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
+        <main
+          className={clsx(
+            'mx-auto w-full flex-1 px-4 py-5 sm:px-6 sm:py-6 lg:px-8',
+            !fullWidth && 'max-w-7xl',
+          )}
+        >
           {children}
         </main>
       </div>

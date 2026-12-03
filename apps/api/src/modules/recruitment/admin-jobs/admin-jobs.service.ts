@@ -230,6 +230,13 @@ export class AdminJobsService {
     if (input.salaryMax !== undefined) {
       data.salaryMax = input.salaryMax === null ? null : Math.round(input.salaryMax);
     }
+    const nextSalaryMin =
+      data.salaryMin !== undefined ? (data.salaryMin as number | null) : existing.salaryMin;
+    const nextSalaryMax =
+      data.salaryMax !== undefined ? (data.salaryMax as number | null) : existing.salaryMax;
+    if (nextSalaryMin !== null && nextSalaryMax !== null && nextSalaryMin > nextSalaryMax) {
+      throw new BadRequestException('Mức lương tối thiểu không được lớn hơn mức lương tối đa');
+    }
     if (input.deadline !== undefined) {
       if (!input.deadline || !input.deadline.trim()) {
         data.deadline = null;

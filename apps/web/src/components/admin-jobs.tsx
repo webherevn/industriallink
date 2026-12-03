@@ -20,7 +20,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AdminJobAction,
   JobModerationStatus,
@@ -170,6 +170,8 @@ export function AdminJobsPage() {
   const [page, setPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [drawerError, setDrawerError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   // Selection for Bulk Actions
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -229,10 +231,14 @@ export function AdminJobsPage() {
       actAdminJob(vars.jobId, { action: vars.action, note: vars.note }),
     onSuccess: async (_res, vars) => {
       setError(null);
+      setModalError(null);
       setPendingAction(null);
       setActionNote('');
-      if (vars.action === AdminJobAction.Delete && detailJobId === vars.jobId) {
-        setDetailJobId(null);
+      if (vars.action === AdminJobAction.Delete) {
+        setSelectedIds((prev) => prev.filter((id) => id !== vars.jobId));
+        if (detailJobId === vars.jobId) {
+          setDetailJobId(null);
+        }
       }
       await qc.invalidateQueries({ queryKey: ['admin-jobs'] });
       if (detailJobId === vars.jobId && vars.action !== AdminJobAction.Delete) {
@@ -240,7 +246,9 @@ export function AdminJobsPage() {
       }
     },
     onError: (err) => {
-      setError(err instanceof ApiError ? err.message : 'Thao tác thất bại');
+      const msg = err instanceof ApiError ? err.message : 'Thao tác thất bại';
+      setModalError(msg);
+      setError(msg);
     },
   });
 
@@ -249,6 +257,7 @@ export function AdminJobsPage() {
       bulkActAdminJobs(vars),
     onSuccess: async (res) => {
       setError(null);
+      setModalError(null);
       setPendingBulkAction(null);
       setActionNote('');
       setSelectedIds([]);
@@ -258,7 +267,9 @@ export function AdminJobsPage() {
       await qc.invalidateQueries({ queryKey: ['admin-jobs'] });
     },
     onError: (err) => {
-      setError(err instanceof ApiError ? err.message : 'Thao tác hàng loạt thất bại');
+      const msg = err instanceof ApiError ? err.message : 'Thao tác hàng loạt thất bại';
+      setModalError(msg);
+      setError(msg);
     },
   });
 
@@ -277,25 +288,34 @@ export function AdminJobsPage() {
       }),
     onSuccess: async () => {
       setError(null);
+      setDrawerError(null);
       setDrawerMode('view');
       setNotice('Đã lưu chỉnh sửa nhanh JD và ghi Audit Log.');
       await qc.invalidateQueries({ queryKey: ['admin-jobs'] });
       if (detailJobId) await qc.invalidateQueries({ queryKey: ['admin-job-detail', detailJobId] });
     },
     onError: (err) => {
-      setError(err instanceof ApiError ? err.message : 'Không lưu được chỉnh sửa JD');
+      const msg = err instanceof ApiError ? err.message : 'Không lưu được chỉnh sửa JD';
+      setDrawerError(msg);
     },
   });
+
+  const parsedExtendDays = extendDays.trim() ? Math.floor(Number(extendDays)) : 0;
+  const validExtendDays =
+    Number.isFinite(parsedExtendDays) && parsedExtendDays >= 1 && parsedExtendDays <= 90
+      ? parsedExtendDays
+      : undefined;
 
   const boostMutation = useMutation({
     mutationFn: (vars: { jobId: string }) =>
       boostAdminJob(vars.jobId, {
         boostTop,
-        extendDays: extendDays.trim() ? Number(extendDays) : undefined,
+        extendDays: validExtendDays,
         note: boostNote.trim() || undefined,
       }),
     onSuccess: async () => {
       setError(null);
+      setDrawerError(null);
       setDrawerMode('view');
       setBoostNote('');
       setNotice('Đã cập nhật Đẩy Top / Gia hạn hiển thị cho tin tuyển dụng.');
@@ -303,7 +323,8 @@ export function AdminJobsPage() {
       if (detailJobId) await qc.invalidateQueries({ queryKey: ['admin-job-detail', detailJobId] });
     },
     onError: (err) => {
-      setError(err instanceof ApiError ? err.message : 'Không thể Đẩy Top / Gia hạn tin');
+      const msg = err instanceof ApiError ? err.message : 'Không thể Đẩy Top / Gia hạn tin';
+      setDrawerError(msg);
     },
   });
 
@@ -326,13 +347,15 @@ export function AdminJobsPage() {
     }
   }
 
-  function openDetail(jobId: string) {
+  function openDetail(jobId: string, mode: 'view' | 'edit' | 'boost' = 'view') {
+    setDrawerError(null);
     setDetailJobId(jobId);
-    setDrawerMode('view');
+    setDrawerMode(mode);
     setEditDraft(null);
   }
 
   function startQuickEdit(detail: AdminJobDetailView) {
+    setDrawerError(null);
     setEditDraft({
       title: detail.title,
       location: detail.location ?? '',
@@ -346,6 +369,12 @@ export function AdminJobsPage() {
     });
     setDrawerMode('edit');
   }
+
+  useEffect(() => {
+    if (drawerMode === 'edit' && !editDraft && detailQuery.data && detailQuery.data.id === detailJobId) {
+      startQuickEdit(detailQuery.data);
+    }
+  }, [drawerMode, editDraft, detailQuery.data, detailJobId]);
 
   function exportCsv() {
     if (items.length === 0) return;
@@ -396,6 +425,7 @@ export function AdminJobsPage() {
   }
 
   function openConfirm(item: AdminJobListItem, action: AdminJobAction) {
+    setModalError(null);
     setActionNote('');
     setPendingAction({ item, action });
   }
@@ -407,12 +437,12 @@ export function AdminJobsPage() {
   }
 
   return (
-    <AdminShell>
+    <AdminShell fullWidth>
       <div className="admin-dash-rise">
         <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#E8872A]">Nền tảng</p>
         <h1 className="cms-page-title mt-1.5">Tất cả tin tuyển dụng</h1>
         <div className="brand-accent-bar mt-2" />
-        <p className="cms-page-subtitle max-w-2xl">
+        <p className="cms-page-subtitle max-w-3xl">
           Quản trị toàn bộ tin trên nền tảng — xem nhanh JD, theo dõi gói &amp; số ứng viên, ẩn / đóng / đẩy duyệt / xoá tin rác. Hàng duyệt tay nằm ở{' '}
           <Link href="/admin/moderation" className="font-semibold text-[#E8872A] hover:underline">
             Duyệt tin
@@ -421,7 +451,7 @@ export function AdminJobsPage() {
         </p>
       </div>
 
-      <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-6">
+      <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
         <Stat label="Tổng" value={counts?.total} />
         <Stat label="Đang đăng" value={counts?.published} tone="emerald" />
         <Stat label="Đang ẩn" value={counts?.paused} tone="amber" />
@@ -451,8 +481,8 @@ export function AdminJobsPage() {
         ))}
       </div>
 
-      <form onSubmit={applySearch} className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
-        <div className="relative lg:col-span-2">
+      <form onSubmit={applySearch} className="mt-4 flex flex-wrap items-center gap-2.5">
+        <div className="relative min-w-[240px] flex-[2_1_260px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <Input
             className="pl-9"
@@ -461,46 +491,52 @@ export function AdminJobsPage() {
             onChange={(e) => setQInput(e.target.value)}
           />
         </div>
-        <Select
-          value={moderationStatus}
-          onChange={(e) => {
-            setModerationStatus(e.target.value as JobModerationStatus | '');
-            setPage(1);
-          }}
-        >
-          <option value="">Mọi kiểm duyệt</option>
-          {Object.values(JobModerationStatus).map((s) => (
-            <option key={s} value={s}>
-              {MOD_LABEL[s]}
-            </option>
-          ))}
-        </Select>
-        <Select
-          value={jobTrack}
-          onChange={(e) => {
-            setJobTrack(e.target.value as '' | 'sales' | 'technical');
-            setPage(1);
-          }}
-        >
-          <option value="">Mọi lĩnh vực</option>
-          <option value="sales">Kinh doanh (Sales B2B)</option>
-          <option value="technical">Kỹ thuật</option>
-        </Select>
-        <Select
-          value={companyId}
-          onChange={(e) => {
-            setCompanyId(e.target.value);
-            setPage(1);
-          }}
-        >
-          <option value="">Mọi công ty</option>
-          {(data?.companies ?? []).map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </Select>
-        <div className="flex gap-2">
+        <div className="min-w-[155px] flex-[1_1_155px]">
+          <Select
+            value={moderationStatus}
+            onChange={(e) => {
+              setModerationStatus(e.target.value as JobModerationStatus | '');
+              setPage(1);
+            }}
+          >
+            <option value="">Mọi kiểm duyệt</option>
+            {Object.values(JobModerationStatus).map((s) => (
+              <option key={s} value={s}>
+                {MOD_LABEL[s]}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="min-w-[155px] flex-[1_1_155px]">
+          <Select
+            value={jobTrack}
+            onChange={(e) => {
+              setJobTrack(e.target.value as '' | 'sales' | 'technical');
+              setPage(1);
+            }}
+          >
+            <option value="">Mọi lĩnh vực</option>
+            <option value="sales">Kinh doanh (Sales B2B)</option>
+            <option value="technical">Kỹ thuật</option>
+          </Select>
+        </div>
+        <div className="min-w-[180px] flex-[1.2_1_180px]">
+          <Select
+            value={companyId}
+            onChange={(e) => {
+              setCompanyId(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">Mọi công ty</option>
+            {(data?.companies ?? []).map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="min-w-[155px] flex-[1_1_155px]">
           <Select
             value={sort}
             onChange={(e) => {
@@ -513,7 +549,13 @@ export function AdminJobsPage() {
             <option value="applicants_desc">Nhiều UV nhất</option>
             <option value="applicants_asc">Ít UV nhất</option>
           </Select>
-          <Button type="submit" variant="outline" className="shrink-0 !rounded-xl hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]">
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            type="submit"
+            variant="outline"
+            className="shrink-0 !rounded-xl px-4 hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]"
+          >
             Lọc
           </Button>
           <Button
@@ -522,9 +564,9 @@ export function AdminJobsPage() {
             disabled={items.length === 0}
             onClick={exportCsv}
             title="Xuất danh sách đang hiển thị ra file CSV (Excel)"
-            className="shrink-0 !rounded-xl hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]"
+            className="shrink-0 !rounded-xl px-3.5 hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]"
           >
-            <Download className="h-4 w-4" />
+            <Download className="h-4 w-4" /> Xuất CSV
           </Button>
         </div>
       </form>
@@ -549,6 +591,7 @@ export function AdminJobsPage() {
             <button
               type="button"
               onClick={() => {
+                setModalError(null);
                 setActionNote('');
                 setPendingBulkAction(AdminJobAction.Hide);
               }}
@@ -559,6 +602,18 @@ export function AdminJobsPage() {
             <button
               type="button"
               onClick={() => {
+                setModalError(null);
+                setActionNote('');
+                setPendingBulkAction(AdminJobAction.Unhide);
+              }}
+              className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20"
+            >
+              <Eye className="h-3.5 w-3.5" /> Hiện hàng loạt
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setModalError(null);
                 setActionNote('');
                 setPendingBulkAction(AdminJobAction.Close);
               }}
@@ -569,6 +624,7 @@ export function AdminJobsPage() {
             <button
               type="button"
               onClick={() => {
+                setModalError(null);
                 setActionNote('');
                 setPendingBulkAction(AdminJobAction.Requeue);
               }}
@@ -579,6 +635,7 @@ export function AdminJobsPage() {
             <button
               type="button"
               onClick={() => {
+                setModalError(null);
                 setActionNote('');
                 setPendingBulkAction(AdminJobAction.Delete);
               }}
@@ -618,7 +675,7 @@ export function AdminJobsPage() {
           <table className="min-w-full divide-y divide-slate-100 text-left text-sm">
             <thead className="bg-[#f8fafc] text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <th className="w-9 px-3 py-2.5">
+                <th className="w-10 px-3 py-3">
                   <input
                     type="checkbox"
                     aria-label="Chọn tất cả tin trên trang"
@@ -627,13 +684,13 @@ export function AdminJobsPage() {
                     className="h-4 w-4 rounded border-slate-300 accent-[#072348]"
                   />
                 </th>
-                <th className="px-3 py-2.5">Tin tuyển dụng</th>
-                <th className="px-3 py-2.5">Công ty</th>
-                <th className="px-3 py-2.5">Gói &amp; Hiệu quả</th>
-                <th className="px-3 py-2.5">Trạng thái</th>
-                <th className="px-3 py-2.5">Kiểm duyệt</th>
-                <th className="px-3 py-2.5">Risk</th>
-                <th className="px-3 py-2.5 text-right">Thao tác</th>
+                <th className="min-w-[270px] whitespace-nowrap px-3 py-3">Tin tuyển dụng</th>
+                <th className="min-w-[210px] whitespace-nowrap px-3 py-3">Công ty</th>
+                <th className="min-w-[175px] whitespace-nowrap px-3 py-3">Gói &amp; Hiệu quả</th>
+                <th className="whitespace-nowrap px-3 py-3">Trạng thái</th>
+                <th className="min-w-[185px] whitespace-nowrap px-3 py-3">Kiểm duyệt</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center">Risk</th>
+                <th className="whitespace-nowrap px-3 py-3 text-right">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
@@ -652,7 +709,7 @@ export function AdminJobsPage() {
 
                 return (
                   <tr key={item.id} className="admin-dash-row align-top">
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-3.5">
                       <input
                         type="checkbox"
                         aria-label={`Chọn ${item.title}`}
@@ -661,12 +718,12 @@ export function AdminJobsPage() {
                         className="mt-1 h-4 w-4 rounded border-slate-300 accent-[#072348]"
                       />
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-3.5">
                       <div className="flex items-start gap-1.5">
                         <button
                           type="button"
                           onClick={() => openDetail(item.id)}
-                          className="text-left font-semibold text-[#072348] transition hover:text-[#E8872A]"
+                          className="text-left font-semibold leading-snug text-[#072348] transition hover:text-[#E8872A]"
                         >
                           {item.title}
                         </button>
@@ -699,22 +756,22 @@ export function AdminJobsPage() {
                         <span>· Đăng {formatDateShort(item.publishedAt ?? item.createdAt)}</span>
                       </div>
                       {item.location ? (
-                        <p className="mt-0.5 max-w-[300px] truncate text-[11px] text-slate-400">
+                        <p className="mt-0.5 max-w-[340px] truncate text-[11px] text-slate-400">
                           {item.location}
                         </p>
                       ) : null}
                     </td>
 
-                    <td className="px-3 py-3">
-                      <p className="font-medium text-slate-800">{item.companyName}</p>
-                      <p className="text-[11px] text-slate-400">
+                    <td className="px-3 py-3.5">
+                      <p className="font-medium leading-snug text-slate-800">{item.companyName}</p>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
                         Tín nhiệm {item.companyTrustScore}
                         {item.submittedByEmail ? ` · ${item.submittedByEmail}` : ''}
                       </p>
                     </td>
 
-                    <td className="px-3 py-3">
-                      <div className="flex items-center gap-1 text-xs font-semibold text-[#072348]">
+                    <td className="whitespace-nowrap px-3 py-3.5">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[#072348]">
                         <Package className="h-3.5 w-3.5 shrink-0 text-[#E8872A]" />
                         <span>{item.packageName ?? 'Chưa gắn gói'}</span>
                       </div>
@@ -735,17 +792,17 @@ export function AdminJobsPage() {
                             zeroAppPublished ? 'text-amber-700' : 'text-slate-700',
                           )}
                         >
-                          <Users className="h-3 w-3" />
+                          <Users className="h-3 w-3 shrink-0" />
                           {item.applicantCount} UV
                         </span>
                         <span>· {item.viewCount} lượt xem</span>
                       </div>
                     </td>
 
-                    <td className="px-3 py-3">
+                    <td className="whitespace-nowrap px-3 py-3.5">
                       <span
                         className={clsx(
-                          'inline-flex rounded-md px-2 py-0.5 text-[11px] font-semibold ring-1',
+                          'inline-flex whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-semibold ring-1',
                           statusBadge(item.status),
                         )}
                       >
@@ -753,87 +810,107 @@ export function AdminJobsPage() {
                       </span>
                     </td>
 
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-3.5">
                       <span
                         className={clsx(
-                          'inline-flex rounded-md px-2 py-0.5 text-[11px] font-semibold ring-1',
+                          'inline-flex whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-semibold ring-1',
                           modBadge(item.moderationStatus),
                         )}
                       >
                         {MOD_LABEL[item.moderationStatus]}
                       </span>
                       {item.aiReason ? (
-                        <p className="mt-1 max-w-[200px] text-[11px] text-slate-500 line-clamp-2">
+                        <p className="mt-1 max-w-[230px] text-[11px] leading-snug text-slate-500 line-clamp-2">
                           {item.aiReason}
                         </p>
                       ) : null}
                     </td>
 
-                    <td className="px-3 py-3 font-mono text-[13px] text-slate-600">
+                    <td className="whitespace-nowrap px-3 py-3.5 text-center font-mono text-[13px] text-slate-600">
                       {item.aiRiskScore ?? '—'}
                     </td>
 
-                    <td className="px-3 py-3">
-                      <div className="flex flex-wrap justify-end gap-1.5">
-                        <Button
+                    <td className="whitespace-nowrap px-3 py-3.5">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
                           type="button"
-                          variant="outline"
-                          className="px-2.5 py-1.5 text-xs"
-                          onClick={() => openDetail(item.id)}
+                          onClick={() => openDetail(item.id, 'view')}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-[#072348] transition hover:border-[#0B468C] hover:bg-slate-50"
                         >
-                          <FileText className="h-3.5 w-3.5" /> Xem JD
-                        </Button>
+                          <FileText className="h-3.5 w-3.5 text-[#0B468C]" /> Xem JD
+                        </button>
                         {item.status === JobStatus.Published ? (
-                          <Button
+                          <button
                             type="button"
-                            variant="outline"
-                            className="px-2.5 py-1.5 text-xs"
                             disabled={busy}
                             onClick={() => openConfirm(item, AdminJobAction.Hide)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 disabled:opacity-50"
                           >
                             <EyeOff className="h-3.5 w-3.5" /> Ẩn
-                          </Button>
+                          </button>
                         ) : null}
                         {item.status === JobStatus.Paused ? (
-                          <Button
+                          <button
                             type="button"
-                            variant="outline"
-                            className="px-2.5 py-1.5 text-xs"
                             disabled={busy}
                             onClick={() => openConfirm(item, AdminJobAction.Unhide)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50"
                           >
                             <Eye className="h-3.5 w-3.5" /> Hiện
-                          </Button>
+                          </button>
                         ) : null}
-                        {item.status !== JobStatus.Closed ? (
-                          <Button
+                        <div className="flex items-center overflow-hidden rounded-lg border border-slate-200 bg-white divide-x divide-slate-200">
+                          <button
                             type="button"
-                            variant="outline"
-                            className="px-2.5 py-1.5 text-xs"
-                            disabled={busy}
-                            onClick={() => openConfirm(item, AdminJobAction.Close)}
+                            title="Sửa nhanh JD"
+                            aria-label="Sửa nhanh JD"
+                            onClick={() => openDetail(item.id, 'edit')}
+                            className="inline-flex h-8 w-8 items-center justify-center text-slate-600 transition hover:bg-slate-50 hover:text-[#072348]"
                           >
-                            <XCircle className="h-3.5 w-3.5" /> Đóng
-                          </Button>
-                        ) : null}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="px-2.5 py-1.5 text-xs"
-                          disabled={busy}
-                          onClick={() => openConfirm(item, AdminJobAction.Requeue)}
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" /> Đẩy duyệt
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="border-rose-200 px-2.5 py-1.5 text-xs text-rose-600 hover:bg-rose-50"
-                          disabled={busy}
-                          onClick={() => openConfirm(item, AdminJobAction.Delete)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" /> Xoá
-                        </Button>
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Đẩy Top / Gia hạn hiển thị"
+                            aria-label="Đẩy Top / Gia hạn hiển thị"
+                            onClick={() => openDetail(item.id, 'boost')}
+                            className="inline-flex h-8 w-8 items-center justify-center text-[#E8872A] transition hover:bg-[#FFF8F1] hover:text-[#B85D0B]"
+                          >
+                            <Rocket className="h-3.5 w-3.5" />
+                          </button>
+                          {item.status !== JobStatus.Closed ? (
+                            <button
+                              type="button"
+                              title="Đóng tin"
+                              aria-label="Đóng tin"
+                              disabled={busy}
+                              onClick={() => openConfirm(item, AdminJobAction.Close)}
+                              className="inline-flex h-8 w-8 items-center justify-center text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            title="Đẩy lại hàng đợi kiểm duyệt"
+                            aria-label="Đẩy lại hàng đợi kiểm duyệt"
+                            disabled={busy}
+                            onClick={() => openConfirm(item, AdminJobAction.Requeue)}
+                            className="inline-flex h-8 w-8 items-center justify-center text-slate-500 transition hover:bg-slate-100 hover:text-[#072348] disabled:opacity-50"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Xoá tin (Soft Delete)"
+                            aria-label="Xoá tin (Soft Delete)"
+                            disabled={busy}
+                            onClick={() => openConfirm(item, AdminJobAction.Delete)}
+                            className="inline-flex h-8 w-8 items-center justify-center text-rose-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </td>
                   </tr>
@@ -911,7 +988,10 @@ export function AdminJobsPage() {
                   <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setDrawerMode('view')}
+                      onClick={() => {
+                        setDrawerError(null);
+                        setDrawerMode('view');
+                      }}
                       className={clsx(
                         'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition',
                         drawerMode === 'view'
@@ -935,7 +1015,10 @@ export function AdminJobsPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDrawerMode('boost')}
+                      onClick={() => {
+                        setDrawerError(null);
+                        setDrawerMode('boost');
+                      }}
                       className={clsx(
                         'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition',
                         drawerMode === 'boost'
@@ -946,6 +1029,12 @@ export function AdminJobsPage() {
                       <Rocket className="h-3.5 w-3.5" /> Đẩy Top / Gia hạn
                     </button>
                   </div>
+
+                  {drawerError ? (
+                    <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                      {drawerError}
+                    </p>
+                  ) : null}
 
                   {drawerMode === 'edit' && editDraft ? (
                     <form
@@ -1103,7 +1192,7 @@ export function AdminJobsPage() {
                         </Button>
                         <button
                           type="submit"
-                          disabled={boostMutation.isPending || (!boostTop && !extendDays.trim())}
+                          disabled={boostMutation.isPending || (!boostTop && !validExtendDays)}
                           className="inline-flex items-center gap-1.5 rounded-xl bg-[#E8872A] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#d6781f] disabled:opacity-50"
                         >
                           <Rocket className="h-3.5 w-3.5" />
@@ -1278,6 +1367,12 @@ export function AdminJobsPage() {
                       className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#0B468C]"
                     />
                   </label>
+
+                  {modalError ? (
+                    <p className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                      {modalError}
+                    </p>
+                  ) : null}
 
                   <div className="mt-4 flex justify-end gap-2">
                     <Button
