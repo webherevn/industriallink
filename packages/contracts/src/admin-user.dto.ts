@@ -59,6 +59,26 @@ export interface AdminUpdateUserRequest {
   note?: string;
 }
 
+export type AdminBulkUserAction = 'lock' | 'unlock' | 'delete';
+
+export interface AdminBulkUserActionRequest {
+  userIds: string[];
+  action: AdminBulkUserAction;
+  note?: string;
+}
+
+export interface AdminBulkUserActionResult {
+  total: number;
+  succeeded: number;
+  failed: number;
+  errors: Array<{ userId: string; message: string }>;
+}
+
+export interface AdminRevokeSessionsResult {
+  ok: true;
+  revokedCount: number;
+}
+
 export interface AdminSystemResetPreviewView {
   superAdminCount: number;
   editorCount: number;

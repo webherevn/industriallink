@@ -1,23 +1,33 @@
 'use client';
 
-import type { AdminUpdateUserRequest, AdminUserDetailView, AdminUserView } from '@industriallink/contracts';
+import type {
+  AdminBulkUserAction,
+  AdminUpdateUserRequest,
+  AdminUserDetailView,
+  AdminUserView,
+} from '@industriallink/contracts';
 import { isSalesStaff, UserRole, UserStatus } from '@industriallink/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
+  BadgeCheck,
   Briefcase,
   Building2,
   Coins,
+  Download,
   Eye,
   KeyRound,
   Lock,
+  LogOut,
   Pencil,
   Plus,
   Save,
   Search,
   Shield,
   ShieldCheck,
+  ShieldOff,
   Trash2,
+  Unlock,
   UserPlus,
   Users,
   X,
@@ -27,11 +37,15 @@ import { AdminShell } from '@/components/admin-shell';
 import { Button, Field, Input, Select } from '@/components/ui';
 import { ApiError } from '@/lib/api';
 import {
+  bulkActAdminUsers,
   createAdminUser,
   deleteAdminUser,
+  disableAdminUserMfa,
   fetchAdminUserDetail,
   listAdminUsers,
+  revokeAdminUserSessions,
   updateAdminUser,
+  verifyAdminUser,
 } from '@/lib/admin-users';
 import { fetchMe } from '@/lib/auth';
 import { goToCrmApp } from '@/lib/hosts';
@@ -123,6 +137,19 @@ function formatDateTime(iso?: string | null): string {
 }
 
 type SortKey = 'newest' | 'last_login' | 'name_asc';
+type GroupTab = 'all' | 'recruiters' | 'candidates' | 'internal' | 'locked';
+
+const RECRUITER_ROLES = new Set<string>([
+  UserRole.Recruiter,
+  UserRole.CompanyAdmin,
+  UserRole.HiringManager,
+]);
+const INTERNAL_ROLES = new Set<string>([
+  UserRole.SuperAdmin,
+  UserRole.Editor,
+  UserRole.Sales,
+  UserRole.SalesManager,
+]);
 
 type PendingSensitiveAction =
   | {
@@ -150,6 +177,23 @@ type PendingSensitiveAction =
       description: string;
       confirmLabel: string;
       tone: 'danger';
+    }
+  | {
+      kind: 'disable_mfa';
+      user: AdminUserView;
+      title: string;
+      description: string;
+      confirmLabel: string;
+      tone: 'danger';
+    }
+  | {
+      kind: 'bulk';
+      action: AdminBulkUserAction;
+      userIds: string[];
+      title: string;
+      description: string;
+      confirmLabel: string;
+      tone: 'navy' | 'danger';
     };
 
 export default function AdminUsersPage() {
@@ -164,11 +208,13 @@ export default function AdminUsersPage() {
   });
 
   const [query, setQuery] = useState('');
+  const [groupTab, setGroupTab] = useState<GroupTab>('all');
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | UserStatus>('all');
   const [sortBy, setSortBy] = useState<SortKey>('newest');
   const [page, setPage] = useState(1);
   const pageSize = 25;
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
 
   const [email, setEmail] = useState('');
@@ -191,6 +237,7 @@ export default function AdminUsersPage() {
     note: string;
   } | null>(null);
   const [drawerError, setDrawerError] = useState<string | null>(null);
+  const [drawerNotice, setDrawerNotice] = useState<string | null>(null);
 
   // Confirm modal for sensitive actions (SuperAdmin role change / Lock / Soft Delete)
   const [pendingAction, setPendingAction] = useState<PendingSensitiveAction | null>(null);
@@ -213,9 +260,24 @@ export default function AdminUsersPage() {
     return { total, active, locked, admins };
   }, [data]);
 
+  const groupCounts = useMemo(
+    () => ({
+      all: data.length,
+      recruiters: data.filter((u) => RECRUITER_ROLES.has(u.role)).length,
+      candidates: data.filter((u) => u.role === UserRole.Candidate).length,
+      internal: data.filter((u) => INTERNAL_ROLES.has(u.role)).length,
+      locked: data.filter((u) => u.status === UserStatus.Locked).length,
+    }),
+    [data],
+  );
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = data.filter((u) => {
+      if (groupTab === 'recruiters' && !RECRUITER_ROLES.has(u.role)) return false;
+      if (groupTab === 'candidates' && u.role !== UserRole.Candidate) return false;
+      if (groupTab === 'internal' && !INTERNAL_ROLES.has(u.role)) return false;
+      if (groupTab === 'locked' && u.status !== UserStatus.Locked) return false;
       if (roleFilter !== 'all' && u.role !== roleFilter) return false;
       if (statusFilter !== 'all' && u.status !== statusFilter) return false;
       if (!q) return true;
@@ -238,7 +300,7 @@ export default function AdminUsersPage() {
       sorted.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     }
     return sorted;
-  }, [data, query, roleFilter, statusFilter, sortBy]);
+  }, [data, query, groupTab, roleFilter, statusFilter, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -247,12 +309,34 @@ export default function AdminUsersPage() {
     [filtered, safePage],
   );
 
+  const selectableVisibleIds = useMemo(
+    () => paginated.filter((u) => u.id !== me?.id).map((u) => u.id),
+    [paginated, me?.id],
+  );
+  const allVisibleSelected =
+    selectableVisibleIds.length > 0 &&
+    selectableVisibleIds.every((id) => selectedIds.includes(id));
+
+  function toggleRow(id: string) {
+    if (id === me?.id) return;
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  function toggleAllVisible() {
+    if (allVisibleSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !selectableVisibleIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => [...new Set([...prev, ...selectableVisibleIds])]);
+    }
+  }
+
   useEffect(() => {
     setPage(1);
-  }, [query, roleFilter, statusFilter, sortBy]);
+  }, [query, groupTab, roleFilter, statusFilter, sortBy]);
 
   function openDetail(userId: string, tab: 'profile' | 'edit' = 'profile') {
     setDrawerError(null);
+    setDrawerNotice(null);
     setDetailUserId(userId);
     setDrawerTab(tab);
     setEditDraft(null);
@@ -335,6 +419,7 @@ export default function AdminUsersPage() {
       setModalError(null);
       setPendingAction(null);
       setActionNote('');
+      setSelectedIds((prev) => prev.filter((id) => id !== vars.id));
       if (detailUserId === vars.id) {
         setDetailUserId(null);
       }
@@ -346,6 +431,181 @@ export default function AdminUsersPage() {
       setError(msg);
     },
   });
+
+  const revokeSessionsMutation = useMutation({
+    mutationFn: ({ id, note }: { id: string; note?: string }) =>
+      revokeAdminUserSessions(id, note),
+    onSuccess: async (res, vars) => {
+      setDrawerError(null);
+      setError(null);
+      const msg =
+        res.revokedCount > 0
+          ? `Đã đăng xuất cưỡng bức ${res.revokedCount} phiên đăng nhập.`
+          : 'Tài khoản hiện không còn phiên đăng nhập nào đang hoạt động.';
+      setInfo(msg);
+      setDrawerNotice(msg);
+      if (detailUserId === vars.id) {
+        await qc.invalidateQueries({ queryKey: ['admin-user-detail', detailUserId] });
+      }
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : 'Không thu hồi được phiên đăng nhập';
+      setDrawerError(msg);
+    },
+  });
+
+  const disableMfaMutation = useMutation({
+    mutationFn: ({ id, note }: { id: string; note?: string }) => disableAdminUserMfa(id, note),
+    onSuccess: async (_res, vars) => {
+      await qc.invalidateQueries({ queryKey: ['admin-users'] });
+      if (detailUserId === vars.id) {
+        await qc.invalidateQueries({ queryKey: ['admin-user-detail', detailUserId] });
+      }
+      setModalError(null);
+      setDrawerError(null);
+      setPendingAction(null);
+      setActionNote('');
+      const msg = 'Đã tắt bảo mật MFA khẩn cấp và ghi Audit Log.';
+      setInfo(msg);
+      setDrawerNotice(msg);
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : 'Không thể tắt MFA';
+      setModalError(msg);
+      setDrawerError(msg);
+    },
+  });
+
+  const verifyMutation = useMutation({
+    mutationFn: ({ id, note }: { id: string; note?: string }) => verifyAdminUser(id, note),
+    onSuccess: async (_res, vars) => {
+      await qc.invalidateQueries({ queryKey: ['admin-users'] });
+      if (detailUserId === vars.id) {
+        await qc.invalidateQueries({ queryKey: ['admin-user-detail', detailUserId] });
+      }
+      setDrawerError(null);
+      setError(null);
+      const msg = 'Đã xác minh & kích hoạt tài khoản.';
+      setInfo(msg);
+      setDrawerNotice(msg);
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : 'Không thể xác minh tài khoản';
+      setDrawerError(msg);
+    },
+  });
+
+  const bulkMutation = useMutation({
+    mutationFn: (vars: { userIds: string[]; action: AdminBulkUserAction; note?: string }) =>
+      bulkActAdminUsers(vars),
+    onSuccess: async (res) => {
+      await qc.invalidateQueries({ queryKey: ['admin-users'] });
+      setModalError(null);
+      setError(null);
+      setPendingAction(null);
+      setActionNote('');
+      setSelectedIds([]);
+      setInfo(
+        `Đã xử lý hàng loạt ${res.succeeded}/${res.total} tài khoản${res.failed > 0 ? ` (${res.failed} lỗi)` : ''}.`,
+      );
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : 'Thao tác hàng loạt thất bại';
+      setModalError(msg);
+      setError(msg);
+    },
+  });
+
+  function exportCsv() {
+    if (filtered.length === 0) return;
+    const esc = (v: string | number | null | undefined) => {
+      const s = String(v ?? '').replace(/"/g, '""');
+      return `"${s}"`;
+    };
+    const header = [
+      'Mã tài khoản',
+      'Họ tên',
+      'Email',
+      'Vai trò',
+      'Trạng thái',
+      'MFA',
+      'Ngày tạo',
+      'Đăng nhập gần nhất',
+    ];
+    const rows = filtered.map((u) =>
+      [
+        u.code,
+        u.displayName,
+        u.email,
+        roleLabel(u.role),
+        statusLabel(String(u.status)),
+        u.mfaEnabled ? 'Có' : 'Không',
+        formatDateShort(u.createdAt),
+        formatDateTime(u.lastLoginAt),
+      ]
+        .map(esc)
+        .join(','),
+    );
+    const csv = `\uFEFF${[header.map(esc).join(','), ...rows].join('\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `inlink-users-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function requestDisableMfa(u: AdminUserView) {
+    setModalError(null);
+    setActionNote('');
+    setPendingAction({
+      kind: 'disable_mfa',
+      user: u,
+      title: 'Tắt bảo mật MFA khẩn cấp',
+      description:
+        'Tắt xác thực 2 bước (OTP/TOTP) để người dùng có thể đăng nhập lại bằng mật khẩu. Thao tác được ghi Audit Log.',
+      confirmLabel: 'Xác nhận tắt MFA',
+      tone: 'danger',
+    });
+  }
+
+  function requestBulkAction(action: AdminBulkUserAction) {
+    if (selectedIds.length === 0) return;
+    setModalError(null);
+    setActionNote('');
+    const meta: Record<
+      AdminBulkUserAction,
+      { title: string; description: string; confirmLabel: string; tone: 'navy' | 'danger' }
+    > = {
+      lock: {
+        title: `Khoá hàng loạt (${selectedIds.length} tài khoản)`,
+        description:
+          'Các tài khoản được chọn sẽ bị thu hồi phiên đăng nhập và tạm khoá truy cập.',
+        confirmLabel: 'Khoá hàng loạt',
+        tone: 'danger',
+      },
+      unlock: {
+        title: `Mở khoá hàng loạt (${selectedIds.length} tài khoản)`,
+        description: 'Các tài khoản được chọn sẽ chuyển về trạng thái Hoạt động.',
+        confirmLabel: 'Mở khoá hàng loạt',
+        tone: 'navy',
+      },
+      delete: {
+        title: `Xoá hàng loạt (${selectedIds.length} tài khoản)`,
+        description:
+          'Các tài khoản được chọn sẽ bị xoá mềm (Soft Delete), thu hồi toàn bộ phiên đăng nhập và ghi Audit Log.',
+        confirmLabel: 'Xoá hàng loạt',
+        tone: 'danger',
+      },
+    };
+    setPendingAction({
+      kind: 'bulk',
+      action,
+      userIds: [...selectedIds],
+      ...meta[action],
+    });
+  }
 
   function requestRoleChange(u: AdminUserView, nextRole: UserRole) {
     if (nextRole === u.role) return;
@@ -483,7 +743,80 @@ export default function AdminUsersPage() {
         })}
       </div>
 
-      <div className="admin-dash-card admin-dash-rise mt-6 overflow-hidden" style={{ animationDelay: '80ms' }}>
+      {/* Tab lọc nhanh theo nhóm đối tượng */}
+      <div className="mt-5 flex flex-wrap gap-1.5">
+        {(
+          [
+            { key: 'all', label: 'Tất cả', count: groupCounts.all },
+            { key: 'recruiters', label: 'Nhà tuyển dụng', count: groupCounts.recruiters },
+            { key: 'candidates', label: 'Ứng viên', count: groupCounts.candidates },
+            { key: 'internal', label: 'Nhân sự nội bộ', count: groupCounts.internal },
+            { key: 'locked', label: 'Đã khoá', count: groupCounts.locked },
+          ] as Array<{ key: GroupTab; label: string; count: number }>
+        ).map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => setGroupTab(tab.key)}
+            className={clsx(
+              'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors',
+              groupTab === tab.key
+                ? 'bg-[#072348] text-white shadow-[0_10px_20px_-12px_rgba(7,35,72,0.9)]'
+                : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-[#FFF8F1] hover:text-[#072348]',
+            )}
+          >
+            <span>{tab.label}</span>
+            <span
+              className={clsx(
+                'rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums',
+                groupTab === tab.key
+                  ? 'bg-white/20 text-white'
+                  : 'bg-slate-100 text-slate-500',
+              )}
+            >
+              {tab.count}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {selectedIds.length > 0 ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#072348] px-4 py-3 text-sm text-white shadow-sm">
+          <span className="font-semibold">Đã chọn {selectedIds.length} tài khoản</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => requestBulkAction('lock')}
+              className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20"
+            >
+              <Lock className="h-3.5 w-3.5" /> Khoá hàng loạt
+            </button>
+            <button
+              type="button"
+              onClick={() => requestBulkAction('unlock')}
+              className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20"
+            >
+              <Unlock className="h-3.5 w-3.5" /> Mở khoá hàng loạt
+            </button>
+            <button
+              type="button"
+              onClick={() => requestBulkAction('delete')}
+              className="inline-flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Xoá hàng loạt
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="ml-1 text-xs font-semibold text-white/75 hover:text-white"
+            >
+              Bỏ chọn
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="admin-dash-card admin-dash-rise mt-4 overflow-hidden" style={{ animationDelay: '80ms' }}>
         <div className="flex flex-wrap items-center gap-2.5 border-b border-slate-100 p-4 sm:p-5">
           <div className="relative min-w-[240px] flex-[2_1_260px]">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -530,6 +863,16 @@ export default function AdminUsersPage() {
               <option value="name_asc">Tên A–Z</option>
             </Select>
           </div>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={filtered.length === 0}
+            onClick={exportCsv}
+            title="Xuất danh sách đang lọc ra file CSV (Excel)"
+            className="shrink-0 !rounded-xl px-3.5 hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]"
+          >
+            <Download className="h-4 w-4" /> Xuất CSV
+          </Button>
         </div>
 
         {isLoading ? (
@@ -665,10 +1008,20 @@ export default function AdminUsersPage() {
 
             {/* Desktop table */}
             <div className="hidden overflow-x-auto md:block">
-              <table className="w-full min-w-[920px] text-left text-sm">
+              <table className="w-full min-w-[960px] text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-100 bg-[#f8fafc] text-[11px] uppercase tracking-wide text-slate-400">
-                    <th className="whitespace-nowrap px-5 py-3 font-semibold">Người dùng</th>
+                    <th className="w-10 px-4 py-3">
+                      <input
+                        type="checkbox"
+                        aria-label="Chọn tất cả tài khoản trên trang"
+                        checked={allVisibleSelected}
+                        disabled={selectableVisibleIds.length === 0}
+                        onChange={toggleAllVisible}
+                        className="h-4 w-4 rounded border-slate-300 accent-[#072348]"
+                      />
+                    </th>
+                    <th className="whitespace-nowrap px-4 py-3 font-semibold">Người dùng</th>
                     <th className="whitespace-nowrap px-3 py-3 font-semibold">Vai trò</th>
                     <th className="whitespace-nowrap px-3 py-3 font-semibold">Trạng thái</th>
                     <th className="whitespace-nowrap px-3 py-3 font-semibold">Hoạt động &amp; Bảo mật</th>
@@ -680,7 +1033,17 @@ export default function AdminUsersPage() {
                     const isSelf = me?.id === u.id;
                     return (
                       <tr key={u.id} className="admin-dash-row">
-                        <td className="px-5 py-3.5">
+                        <td className="px-4 py-3.5">
+                          <input
+                            type="checkbox"
+                            aria-label={`Chọn ${u.displayName}`}
+                            checked={selectedIds.includes(u.id)}
+                            disabled={isSelf}
+                            onChange={() => toggleRow(u.id)}
+                            className="h-4 w-4 rounded border-slate-300 accent-[#072348] disabled:cursor-not-allowed disabled:opacity-35"
+                          />
+                        </td>
+                        <td className="px-4 py-3.5">
                           <div className="flex items-center gap-3">
                             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#072348] text-[11px] font-bold text-white ring-2 ring-[#FFD0A3]">
                               {initials(u.displayName)}
@@ -1003,6 +1366,12 @@ export default function AdminUsersPage() {
                     </button>
                   </div>
 
+                  {drawerNotice ? (
+                    <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+                      {drawerNotice}
+                    </p>
+                  ) : null}
+
                   {drawerError ? (
                     <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
                       {drawerError}
@@ -1123,11 +1492,49 @@ export default function AdminUsersPage() {
                             </p>
                           ) : null}
                         </div>
-                        <div className="col-span-2">
-                          <p className="text-slate-400">Phiên đăng nhập đang hoạt động</p>
-                          <p className="mt-0.5 font-semibold text-slate-800">
-                            {detailQuery.data.activeSessions} thiết bị / phiên
-                          </p>
+                        <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-3">
+                          <div>
+                            <p className="text-slate-400">Phiên đăng nhập đang hoạt động</p>
+                            <p className="mt-0.5 font-semibold text-slate-800">
+                              {detailQuery.data.activeSessions} thiết bị / phiên
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              disabled={revokeSessionsMutation.isPending}
+                              onClick={() =>
+                                revokeSessionsMutation.mutate({ id: detailQuery.data!.id })
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 disabled:opacity-50"
+                            >
+                              <LogOut className="h-3.5 w-3.5" />
+                              {revokeSessionsMutation.isPending
+                                ? 'Đang đăng xuất…'
+                                : 'Đăng xuất mọi thiết bị'}
+                            </button>
+                            {!detailQuery.data.isVerified ||
+                            detailQuery.data.status === UserStatus.Created ? (
+                              <button
+                                type="button"
+                                disabled={verifyMutation.isPending}
+                                onClick={() => verifyMutation.mutate({ id: detailQuery.data!.id })}
+                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50"
+                              >
+                                <BadgeCheck className="h-3.5 w-3.5" />
+                                {verifyMutation.isPending ? 'Đang xác minh…' : 'Xác minh nhanh'}
+                              </button>
+                            ) : null}
+                            {detailQuery.data.mfaEnabled ? (
+                              <button
+                                type="button"
+                                onClick={() => requestDisableMfa(detailQuery.data!)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 transition hover:bg-rose-100"
+                              >
+                                <ShieldOff className="h-3.5 w-3.5" /> Tắt MFA khẩn cấp
+                              </button>
+                            ) : null}
+                          </div>
                         </div>
                       </div>
 
@@ -1239,7 +1646,12 @@ export default function AdminUsersPage() {
         <div
           className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
           onClick={() => {
-            if (!updateMutation.isPending && !deleteMutation.isPending) {
+            if (
+              !updateMutation.isPending &&
+              !deleteMutation.isPending &&
+              !disableMfaMutation.isPending &&
+              !bulkMutation.isPending
+            ) {
               setPendingAction(null);
             }
           }}
@@ -1248,71 +1660,90 @@ export default function AdminUsersPage() {
             className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-base font-bold text-[#072348]">{pendingAction.title}</h3>
-            <p className="mt-1 text-xs font-semibold text-slate-700">
-              {pendingAction.user.displayName} · {pendingAction.user.email}
-            </p>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-              {pendingAction.description}
-            </p>
+            {(() => {
+              const modalBusy =
+                updateMutation.isPending ||
+                deleteMutation.isPending ||
+                disableMfaMutation.isPending ||
+                bulkMutation.isPending;
+              return (
+                <>
+                  <h3 className="text-base font-bold text-[#072348]">{pendingAction.title}</h3>
+                  <p className="mt-1 text-xs font-semibold text-slate-700">
+                    {pendingAction.kind === 'bulk'
+                      ? `Áp dụng cho ${pendingAction.userIds.length} tài khoản đã chọn`
+                      : `${pendingAction.user.displayName} · ${pendingAction.user.email}`}
+                  </p>
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                    {pendingAction.description}
+                  </p>
 
-            <label className="mt-4 block text-xs font-semibold text-[#072348]">
-              Lý do / ghi chú nội bộ (tuỳ chọn — lưu Audit Log)
-              <textarea
-                rows={3}
-                value={actionNote}
-                onChange={(e) => setActionNote(e.target.value)}
-                placeholder="VD: Tài khoản test nội bộ, vi phạm quy định, bàn giao quyền quản trị..."
-                className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#0B468C]"
-              />
-            </label>
+                  <label className="mt-4 block text-xs font-semibold text-[#072348]">
+                    Lý do / ghi chú nội bộ (tuỳ chọn — lưu Audit Log)
+                    <textarea
+                      rows={3}
+                      value={actionNote}
+                      onChange={(e) => setActionNote(e.target.value)}
+                      placeholder="VD: Tài khoản test nội bộ, vi phạm quy định, hỗ trợ mất thiết bị MFA..."
+                      className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#0B468C]"
+                    />
+                  </label>
 
-            {modalError ? (
-              <p className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
-                {modalError}
-              </p>
-            ) : null}
+                  {modalError ? (
+                    <p className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                      {modalError}
+                    </p>
+                  ) : null}
 
-            <div className="mt-4 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={updateMutation.isPending || deleteMutation.isPending}
-                onClick={() => setPendingAction(null)}
-              >
-                Huỷ
-              </Button>
-              <button
-                type="button"
-                disabled={updateMutation.isPending || deleteMutation.isPending}
-                onClick={() => {
-                  const note = actionNote.trim() || undefined;
-                  if (pendingAction.kind === 'role') {
-                    updateMutation.mutate({
-                      id: pendingAction.user.id,
-                      body: { role: pendingAction.nextRole, note },
-                    });
-                  } else if (pendingAction.kind === 'status') {
-                    updateMutation.mutate({
-                      id: pendingAction.user.id,
-                      body: { status: pendingAction.nextStatus, note },
-                    });
-                  } else {
-                    deleteMutation.mutate({ id: pendingAction.user.id, note });
-                  }
-                }}
-                className={clsx(
-                  'rounded-xl px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-50',
-                  pendingAction.tone === 'danger'
-                    ? 'bg-rose-600 hover:bg-rose-700'
-                    : 'bg-[#072348] hover:bg-[#0B468C]',
-                )}
-              >
-                {updateMutation.isPending || deleteMutation.isPending
-                  ? 'Đang xử lý…'
-                  : pendingAction.confirmLabel}
-              </button>
-            </div>
+                  <div className="mt-4 flex justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={modalBusy}
+                      onClick={() => setPendingAction(null)}
+                    >
+                      Huỷ
+                    </Button>
+                    <button
+                      type="button"
+                      disabled={modalBusy}
+                      onClick={() => {
+                        const note = actionNote.trim() || undefined;
+                        if (pendingAction.kind === 'role') {
+                          updateMutation.mutate({
+                            id: pendingAction.user.id,
+                            body: { role: pendingAction.nextRole, note },
+                          });
+                        } else if (pendingAction.kind === 'status') {
+                          updateMutation.mutate({
+                            id: pendingAction.user.id,
+                            body: { status: pendingAction.nextStatus, note },
+                          });
+                        } else if (pendingAction.kind === 'disable_mfa') {
+                          disableMfaMutation.mutate({ id: pendingAction.user.id, note });
+                        } else if (pendingAction.kind === 'bulk') {
+                          bulkMutation.mutate({
+                            userIds: pendingAction.userIds,
+                            action: pendingAction.action,
+                            note,
+                          });
+                        } else {
+                          deleteMutation.mutate({ id: pendingAction.user.id, note });
+                        }
+                      }}
+                      className={clsx(
+                        'rounded-xl px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-50',
+                        pendingAction.tone === 'danger'
+                          ? 'bg-rose-600 hover:bg-rose-700'
+                          : 'bg-[#072348] hover:bg-[#0B468C]',
+                      )}
+                    >
+                      {modalBusy ? 'Đang xử lý…' : pendingAction.confirmLabel}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}

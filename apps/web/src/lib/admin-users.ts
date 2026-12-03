@@ -1,5 +1,8 @@
 import type {
+  AdminBulkUserActionRequest,
+  AdminBulkUserActionResult,
   AdminCreateUserRequest,
+  AdminRevokeSessionsResult,
   AdminSystemResetPreviewView,
   AdminSystemResetRequest,
   AdminSystemResetResultView,
@@ -33,6 +36,36 @@ export async function deleteAdminUser(id: string, note?: string): Promise<{ ok: 
     method: 'DELETE',
     body: note?.trim() ? { note: note.trim() } : {},
   });
+}
+
+export async function revokeAdminUserSessions(
+  id: string,
+  note?: string,
+): Promise<AdminRevokeSessionsResult> {
+  return apiRequest(`/admin/users/${id}/revoke-sessions`, {
+    method: 'POST',
+    body: note?.trim() ? { note: note.trim() } : {},
+  });
+}
+
+export async function disableAdminUserMfa(id: string, note?: string): Promise<AdminUserView> {
+  return apiRequest(`/admin/users/${id}/disable-mfa`, {
+    method: 'POST',
+    body: note?.trim() ? { note: note.trim() } : {},
+  });
+}
+
+export async function verifyAdminUser(id: string, note?: string): Promise<AdminUserView> {
+  return apiRequest(`/admin/users/${id}/verify`, {
+    method: 'POST',
+    body: note?.trim() ? { note: note.trim() } : {},
+  });
+}
+
+export async function bulkActAdminUsers(
+  body: AdminBulkUserActionRequest,
+): Promise<AdminBulkUserActionResult> {
+  return apiRequest('/admin/users/bulk-action', { method: 'POST', body });
 }
 
 export async function fetchSystemResetPreview(): Promise<AdminSystemResetPreviewView> {

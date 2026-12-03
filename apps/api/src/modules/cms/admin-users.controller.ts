@@ -8,10 +8,12 @@ import { RolesGuard } from '../../shared/security/roles.guard';
 import type { AuthenticatedUser } from '../../shared/security/security.types';
 import { AdminUsersService } from './admin-users.service';
 import {
+  AdminBulkUserActionDto,
   AdminCreateUserDto,
   AdminDeleteUserDto,
   AdminSystemResetDto,
   AdminUpdateUserDto,
+  AdminUserNoteDto,
 } from './dto/admin-user.dto';
 
 @ApiTags('Admin Users')
@@ -49,6 +51,12 @@ export class AdminUsersController {
     return this.users.createUser(user, dto);
   }
 
+  @Post('bulk-action')
+  @ApiOperation({ summary: 'Thao tác hàng loạt: khoá / mở khoá / xoá mềm (Superadmin)' })
+  bulkAction(@CurrentUser() user: AuthenticatedUser, @Body() dto: AdminBulkUserActionDto) {
+    return this.users.bulkAction(user, dto.userIds, dto.action, dto.note);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Chi tiết hồ sơ tài khoản (Superadmin)' })
   detail(@Param('id') id: string) {
@@ -63,6 +71,36 @@ export class AdminUsersController {
     @Body() dto: AdminUpdateUserDto,
   ) {
     return this.users.updateUser(user, id, dto);
+  }
+
+  @Post(':id/revoke-sessions')
+  @ApiOperation({ summary: 'Đăng xuất cưỡng bức mọi thiết bị (Superadmin)' })
+  revokeSessions(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto?: AdminUserNoteDto,
+  ) {
+    return this.users.revokeSessions(user, id, dto?.note);
+  }
+
+  @Post(':id/disable-mfa')
+  @ApiOperation({ summary: 'Tắt bảo mật MFA khẩn cấp cho tài khoản (Superadmin)' })
+  disableMfa(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto?: AdminUserNoteDto,
+  ) {
+    return this.users.disableMfa(user, id, dto?.note);
+  }
+
+  @Post(':id/verify')
+  @ApiOperation({ summary: 'Xác minh & kích hoạt nhanh tài khoản (Superadmin)' })
+  verify(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto?: AdminUserNoteDto,
+  ) {
+    return this.users.verifyUser(user, id, dto?.note);
   }
 
   @Delete(':id')

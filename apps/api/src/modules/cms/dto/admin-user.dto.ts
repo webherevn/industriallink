@@ -1,6 +1,18 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { UserRole, UserStatus } from '@industriallink/contracts';
-import { IsBoolean, IsEmail, IsEnum, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { UserRole, UserStatus, type AdminBulkUserAction } from '@industriallink/contracts';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsBoolean,
+  IsEmail,
+  IsEnum,
+  IsIn,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 
 export class AdminCreateUserDto {
   @ApiProperty({ example: 'editor@inlink.vn' })
@@ -65,6 +77,33 @@ export class AdminUpdateUserDto {
 
 export class AdminDeleteUserDto {
   @ApiPropertyOptional({ description: 'Lý do xoá tài khoản (lưu vào Audit Log)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+export class AdminUserNoteDto {
+  @ApiPropertyOptional({ description: 'Ghi chú / lý do nội bộ (lưu vào Audit Log)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+export class AdminBulkUserActionDto {
+  @ApiProperty({ type: [String] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  userIds!: string[];
+
+  @ApiProperty({ enum: ['lock', 'unlock', 'delete'] })
+  @IsIn(['lock', 'unlock', 'delete'])
+  action!: AdminBulkUserAction;
+
+  @ApiPropertyOptional({ description: 'Lý do / ghi chú nội bộ (lưu vào Audit Log)' })
   @IsOptional()
   @IsString()
   @MaxLength(500)

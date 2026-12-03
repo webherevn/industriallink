@@ -8,7 +8,10 @@ import {
 import {
   UserRole,
   UserStatus,
+  type AdminBulkUserAction,
+  type AdminBulkUserActionResult,
   type AdminCreateUserRequest,
+  type AdminRevokeSessionsResult,
   type AdminSystemResetPreviewView,
   type AdminSystemResetRequest,
   type AdminSystemResetResultView,
@@ -415,6 +418,149 @@ export class AdminUsersService {
       },
     });
     return { ok: true };
+  }
+
+  async revokeSessions(
+    actor: AuthenticatedUser,
+    id: string,
+    note?: string,
+  ): Promise<AdminRevokeSessionsResult> {
+    const existing = await this.prisma.user.findFirst({
+      where: { id, isDeleted: false },
+      select: { id: true, email: true, code: true },
+    });
+    if (!existing) throw new NotFoundException('Không tìm thấy người dùng');
+
+    const res = await this.prisma.refreshToken.updateMany({
+      where: { userId: id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        tenantId: actor.tenantId || DEFAULT_TENANT_ID,
+        actorId: actor.id,
+        action: 'user.admin.revoke_sessions',
+        entityType: 'user',
+        entityId: id,
+        after: {
+          revokedCount: res.count,
+          note: note?.trim() || null,
+        },
+      },
+    });
+    return { ok: true, revokedCount: res.count };
+  }
+
+  async disableMfa(
+    actor: AuthenticatedUser,
+    id: string,
+    note?: string,
+  ): Promise<AdminUserView> {
+    const existing = await this.prisma.user.findFirst({
+      where: { id, isDeleted: false },
+    });
+    if (!existing) throw new NotFoundException('Không tìm thấy người dùng');
+
+    const row = await this.prisma.user.update({
+      where: { id },
+      data: {
+        mfaEnabled: false,
+        mfaMethod: null,
+        totpSecret: null,
+        totpPendingSecret: null,
+        updatedBy: actor.id,
+        version: { increment: 1 },
+      },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        tenantId: actor.tenantId || DEFAULT_TENANT_ID,
+        actorId: actor.id,
+        action: 'user.admin.disable_mfa',
+        entityType: 'user',
+        entityId: id,
+        before: { mfaEnabled: existing.mfaEnabled, mfaMethod: existing.mfaMethod },
+        after: { mfaEnabled: false, mfaMethod: null, note: note?.trim() || null },
+      },
+    });
+    return this.map(row);
+  }
+
+  async verifyUser(
+    actor: AuthenticatedUser,
+    id: string,
+    note?: string,
+  ): Promise<AdminUserView> {
+    const existing = await this.prisma.user.findFirst({
+      where: { id, isDeleted: false },
+    });
+    if (!existing) throw new NotFoundException('Không tìm thấy người dùng');
+
+    const nextStatus =
+      existing.status === UserStatus.Created ? UserStatus.Verified : existing.status;
+
+    const row = await this.prisma.user.update({
+      where: { id },
+      data: {
+        isVerified: true,
+        status: nextStatus,
+        updatedBy: actor.id,
+        version: { increment: 1 },
+      },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        tenantId: actor.tenantId || DEFAULT_TENANT_ID,
+        actorId: actor.id,
+        action: 'user.admin.verify',
+        entityType: 'user',
+        entityId: id,
+        before: { isVerified: existing.isVerified, status: existing.status },
+        after: { isVerified: true, status: nextStatus, note: note?.trim() || null },
+      },
+    });
+    return this.map(row);
+  }
+
+  async bulkAction(
+    actor: AuthenticatedUser,
+    userIds: string[],
+    action: AdminBulkUserAction,
+    note?: string,
+  ): Promise<AdminBulkUserActionResult> {
+    const uniqueIds = [...new Set(userIds)].slice(0, 100);
+    let succeeded = 0;
+    const errors: AdminBulkUserActionResult['errors'] = [];
+
+    for (const id of uniqueIds) {
+      try {
+        if (action === 'lock') {
+          await this.updateUser(actor, id, { status: UserStatus.Locked, note });
+        } else if (action === 'unlock') {
+          await this.updateUser(actor, id, { status: UserStatus.Active, note });
+        } else if (action === 'delete') {
+          await this.deleteUser(actor, id, note);
+        } else {
+          throw new BadRequestException('Thao tác hàng loạt không hợp lệ');
+        }
+        succeeded += 1;
+      } catch (err) {
+        errors.push({
+          userId: id,
+          message: err instanceof Error ? err.message : 'Thao tác thất bại',
+        });
+      }
+    }
+
+    return {
+      total: uniqueIds.length,
+      succeeded,
+      failed: errors.length,
+      errors,
+    };
   }
 
   async previewSystemReset(actor: AuthenticatedUser): Promise<AdminSystemResetPreviewView> {
