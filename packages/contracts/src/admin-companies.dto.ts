@@ -18,9 +18,16 @@ export interface AdminCompanyListItem {
   /** Gói nền tảng đang bật. null = chưa gán. */
   platformPlanCode: string | null;
   platformPlanName: string | null;
+  platformPlanEndsAt?: string | null;
   /** Gói Săn đang bật. null = chưa gán. */
   sourcingPlanCode: string | null;
   sourcingPlanName: string | null;
+  sourcingPlanEndsAt?: string | null;
+  /** Số dư Credit hiện tại của công ty. */
+  creditBalance?: number;
+  /** CTV giới thiệu (nếu có). */
+  referredByCtvCode?: string | null;
+  referredByCtvName?: string | null;
 }
 
 export interface AdminCompanyCounts {
@@ -40,6 +47,9 @@ export interface AdminCompanyListPage {
 
 export interface AdminCompanyListQuery {
   status?: CompanyStatus;
+  verification?: 'verified' | 'unverified' | 'missing_tax';
+  planFilter?: 'paid' | 'free' | 'sourcing';
+  sort?: 'newest' | 'trust_desc' | 'trust_asc' | 'jobs_desc';
   q?: string;
   page?: number;
   limit?: number;
@@ -74,6 +84,11 @@ export interface AdminCompanyDetail extends AdminCompanyListItem {
 
 /** Cập nhật SuperAdmin. Trường bỏ trống = giữ nguyên. */
 export interface UpdateAdminCompanyRequest {
+  name?: string;
+  taxCode?: string | null;
+  industry?: string | null;
+  website?: string | null;
+  address?: string | null;
   status?: CompanyStatus;
   trustScore?: number;
   verified?: boolean;

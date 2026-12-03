@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Header,
   NotFoundException,
@@ -12,7 +13,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
-import { CompanyStatus, UserRole } from '@industriallink/contracts';
+import { CompanyStatus, UserRole, type AdminCompanyListQuery } from '@industriallink/contracts';
 import { CorrelationId } from '../../shared/common/correlation-id.decorator';
 import { CurrentUser } from '../../shared/security/current-user.decorator';
 import { JwtAuthGuard } from '../../shared/security/jwt-auth.guard';
@@ -21,7 +22,7 @@ import { RolesGuard } from '../../shared/security/roles.guard';
 import type { AuthenticatedUser } from '../../shared/security/security.types';
 import { AdminCompaniesService } from './admin-companies.service';
 import { ReviewCompanyVerificationDto } from './dto/review-company-verification.dto';
-import { UpdateAdminCompanyDto } from './dto/update-admin-company.dto';
+import { DeleteAdminCompanyDto, UpdateAdminCompanyDto } from './dto/update-admin-company.dto';
 
 @ApiTags('Admin Companies')
 @ApiBearerAuth()
@@ -34,11 +35,17 @@ export class AdminCompaniesController {
   @Get()
   @ApiOperation({ summary: 'Danh sách công ty (SuperAdmin)' })
   @ApiQuery({ name: 'status', required: false, enum: CompanyStatus })
+  @ApiQuery({ name: 'verification', required: false, enum: ['verified', 'unverified', 'missing_tax'] })
+  @ApiQuery({ name: 'planFilter', required: false, enum: ['paid', 'free', 'sourcing'] })
+  @ApiQuery({ name: 'sort', required: false, enum: ['newest', 'trust_desc', 'trust_asc', 'jobs_desc'] })
   @ApiQuery({ name: 'q', required: false })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'limit', required: false })
   list(
     @Query('status') status?: CompanyStatus,
+    @Query('verification') verification?: AdminCompanyListQuery['verification'],
+    @Query('planFilter') planFilter?: AdminCompanyListQuery['planFilter'],
+    @Query('sort') sort?: AdminCompanyListQuery['sort'],
     @Query('q') q?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
@@ -47,6 +54,9 @@ export class AdminCompaniesController {
     const parsedLimit = limit ? Number(limit) : undefined;
     return this.adminCompanies.list({
       status,
+      verification,
+      planFilter,
+      sort,
       q: q || undefined,
       page: parsedPage !== undefined && Number.isFinite(parsedPage) && parsedPage > 0 ? Math.floor(parsedPage) : undefined,
       limit: parsedLimit !== undefined && Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.floor(parsedLimit) : undefined,
@@ -94,7 +104,7 @@ export class AdminCompaniesController {
   }
 
   @Patch(':id')
-  @ApiOperation({ summary: 'Treo/cấm, chỉnh trust, bật verified / trustedEmployer' })
+  @ApiOperation({ summary: 'Treo/cấm, sửa thông tin, chỉnh trust, bật verified / trustedEmployer' })
   update(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
@@ -102,5 +112,16 @@ export class AdminCompaniesController {
     @CorrelationId() correlationId: string,
   ) {
     return this.adminCompanies.update(user, id, dto, correlationId);
+  }
+
+  @Delete(':id')
+  @ApiOperation({ summary: 'Xoá mềm công ty rác / test (SuperAdmin)' })
+  remove(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: DeleteAdminCompanyDto | undefined,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.adminCompanies.remove(user, id, dto?.note, correlationId);
   }
 }

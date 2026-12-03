@@ -35,6 +35,7 @@ const LIST_SELECT = {
   address: true,
   description: true,
   createdAt: true,
+  referredByCtv: { select: { code: true, name: true } },
   _count: { select: { members: true, jobs: { where: { isDeleted: false } } } },
 } satisfies Prisma.CompanySelect;
 
@@ -54,21 +55,69 @@ export class AdminCompaniesService {
     const limit = Math.min(Math.max(query.limit ?? 50, 1), 200);
     const skip = (page - 1) * limit;
 
+    const andConditions: Prisma.CompanyWhereInput[] = [];
     const where: Prisma.CompanyWhereInput = { isDeleted: false };
     if (query.status) where.status = query.status;
+
+    if (query.verification === 'verified') {
+      andConditions.push({ profile: { path: ['verified'], equals: true } });
+    } else if (query.verification === 'unverified') {
+      andConditions.push({ NOT: { profile: { path: ['verified'], equals: true } } });
+    } else if (query.verification === 'missing_tax') {
+      andConditions.push({ OR: [{ taxCode: null }, { taxCode: '' }] });
+    }
+
+    if (query.planFilter === 'paid') {
+      const paidPlans = await this.prisma.billingCompanyPlan.findMany({
+        where: { isActive: true, plan: { code: { not: 'FREE' } } },
+        select: { companyId: true },
+      });
+      andConditions.push({ id: { in: paidPlans.map((p) => p.companyId) } });
+    } else if (query.planFilter === 'free') {
+      const paidPlans = await this.prisma.billingCompanyPlan.findMany({
+        where: { isActive: true, plan: { code: { not: 'FREE' } } },
+        select: { companyId: true },
+      });
+      const paidIds = paidPlans.map((p) => p.companyId);
+      if (paidIds.length > 0) {
+        andConditions.push({ id: { notIn: paidIds } });
+      }
+    } else if (query.planFilter === 'sourcing') {
+      const sourcingPlans = await this.prisma.billingCompanySourcingPlan.findMany({
+        where: { isActive: true },
+        select: { companyId: true },
+      });
+      andConditions.push({ id: { in: sourcingPlans.map((p) => p.companyId) } });
+    }
+
     const q = query.q?.trim();
     if (q) {
-      where.OR = [
-        { name: { contains: q, mode: 'insensitive' } },
-        { code: { contains: q, mode: 'insensitive' } },
-        { taxCode: { contains: q, mode: 'insensitive' } },
-      ];
+      andConditions.push({
+        OR: [
+          { name: { contains: q, mode: 'insensitive' } },
+          { code: { contains: q, mode: 'insensitive' } },
+          { taxCode: { contains: q, mode: 'insensitive' } },
+          { industry: { contains: q, mode: 'insensitive' } },
+        ],
+      });
     }
+    if (andConditions.length > 0) {
+      where.AND = andConditions;
+    }
+
+    const orderBy: Prisma.CompanyOrderByWithRelationInput[] =
+      query.sort === 'trust_desc'
+        ? [{ trustScore: 'desc' }, { createdAt: 'desc' }]
+        : query.sort === 'trust_asc'
+          ? [{ trustScore: 'asc' }, { createdAt: 'desc' }]
+          : query.sort === 'jobs_desc'
+            ? [{ jobs: { _count: 'desc' } }, { createdAt: 'desc' }]
+            : [{ createdAt: 'desc' }];
 
     const [rows, total, grouped, publishedByCompany] = await Promise.all([
       this.prisma.company.findMany({
         where,
-        orderBy: [{ trustScore: 'asc' }, { createdAt: 'desc' }],
+        orderBy,
         skip,
         take: limit,
         select: LIST_SELECT,
@@ -89,10 +138,16 @@ export class AdminCompaniesService {
     const publishedMap = new Map(publishedByCompany.map((g) => [g.companyId, g._count._all]));
     const countOf = (s: CompanyStatus) =>
       grouped.find((g) => g.status === s)?._count._all ?? 0;
-    const plans = await this.loadPlanLabels(rows.map((r) => r.id));
+    const companyIds = rows.map((r) => r.id);
+    const [plans, credits] = await Promise.all([
+      this.loadPlanLabels(companyIds),
+      this.loadCreditBalances(companyIds),
+    ]);
 
     return {
-      items: rows.map((r) => this.toListItem(r, publishedMap.get(r.id) ?? 0, plans.get(r.id))),
+      items: rows.map((r) =>
+        this.toListItem(r, publishedMap.get(r.id) ?? 0, plans.get(r.id), credits.get(r.id) ?? 0),
+      ),
       total,
       page,
       limit,
@@ -138,9 +193,12 @@ export class AdminCompaniesService {
       }),
     ]);
 
-    const plans = await this.loadPlanLabels([id]);
+    const [plans, credits] = await Promise.all([
+      this.loadPlanLabels([id]),
+      this.loadCreditBalances([id]),
+    ]);
     return {
-      ...this.toListItem(company, publishedJobCount, plans.get(id)),
+      ...this.toListItem(company, publishedJobCount, plans.get(id), credits.get(id) ?? 0),
       website: company.website,
       address: company.address,
       description: company.description,
@@ -172,11 +230,33 @@ export class AdminCompaniesService {
   ): Promise<AdminCompanyDetail> {
     const company = await this.prisma.company.findFirst({
       where: { id, isDeleted: false },
-      select: { id: true, name: true, status: true, trustScore: true, profile: true, tenantId: true },
+      select: {
+        id: true,
+        name: true,
+        taxCode: true,
+        industry: true,
+        website: true,
+        address: true,
+        status: true,
+        trustScore: true,
+        profile: true,
+        tenantId: true,
+      },
     });
     if (!company) throw new NotFoundException('Không tìm thấy công ty');
 
     const data: Prisma.CompanyUpdateInput = { updatedBy: admin.id };
+    if (dto.name !== undefined) {
+      const cleanName = dto.name.trim();
+      if (cleanName.length < 2) {
+        throw new BadRequestException('Tên công ty tối thiểu 2 ký tự');
+      }
+      data.name = cleanName;
+    }
+    if (dto.taxCode !== undefined) data.taxCode = dto.taxCode?.trim() || null;
+    if (dto.industry !== undefined) data.industry = dto.industry?.trim() || null;
+    if (dto.website !== undefined) data.website = dto.website?.trim() || null;
+    if (dto.address !== undefined) data.address = dto.address?.trim() || null;
     if (dto.status !== undefined) data.status = dto.status;
     if (dto.trustScore !== undefined) data.trustScore = dto.trustScore;
     if (dto.verified !== undefined || dto.trustedEmployer !== undefined) {
@@ -198,12 +278,60 @@ export class AdminCompaniesService {
       action: 'company.admin.update',
       entityType: 'company',
       entityId: id,
-      before: { status: company.status, trustScore: company.trustScore },
+      before: {
+        name: company.name,
+        taxCode: company.taxCode,
+        industry: company.industry,
+        status: company.status,
+        trustScore: company.trustScore,
+      },
       after: { ...dto },
       correlationId,
     });
     this.logger.log(`SuperAdmin cập nhật công ty ${company.name}: ${JSON.stringify(dto)}`);
     return this.get(id);
+  }
+
+  async remove(
+    admin: AuthenticatedUser,
+    id: string,
+    note: string | undefined,
+    correlationId: string,
+  ): Promise<{ ok: true }> {
+    const company = await this.prisma.company.findFirst({
+      where: { id, isDeleted: false },
+      select: { id: true, code: true, name: true, status: true, taxCode: true },
+    });
+    if (!company) throw new NotFoundException('Không tìm thấy công ty');
+
+    await this.applyStatusToJobs(id, CompanyStatus.Banned);
+    await this.prisma.company.update({
+      where: { id },
+      data: {
+        isDeleted: true,
+        deletedAt: new Date(),
+        deletedBy: admin.id,
+        status: CompanyStatus.Banned,
+        updatedBy: admin.id,
+      },
+    });
+    await this.audit.record({
+      tenantId: admin.tenantId,
+      actorId: admin.id,
+      action: 'company.admin.delete',
+      entityType: 'company',
+      entityId: id,
+      before: {
+        code: company.code,
+        name: company.name,
+        taxCode: company.taxCode,
+        status: company.status,
+      },
+      after: { isDeleted: true, note: note?.trim() || null },
+      correlationId,
+    });
+    this.logger.log(`SuperAdmin xoá mềm công ty ${company.code} (${company.name})`);
+    return { ok: true };
   }
 
   async listVerification(
@@ -406,8 +534,10 @@ export class AdminCompaniesService {
       {
         platformPlanCode: string | null;
         platformPlanName: string | null;
+        platformPlanEndsAt: string | null;
         sourcingPlanCode: string | null;
         sourcingPlanName: string | null;
+        sourcingPlanEndsAt: string | null;
       }
     >();
     if (companyIds.length === 0) return map;
@@ -425,8 +555,10 @@ export class AdminCompaniesService {
       map.set(id, {
         platformPlanCode: null,
         platformPlanName: null,
+        platformPlanEndsAt: null,
         sourcingPlanCode: null,
         sourcingPlanName: null,
+        sourcingPlanEndsAt: null,
       });
     }
     for (const row of platforms) {
@@ -434,12 +566,27 @@ export class AdminCompaniesService {
       if (!current || !row.plan) continue;
       current.platformPlanCode = row.plan.code;
       current.platformPlanName = row.plan.name;
+      current.platformPlanEndsAt = row.endsAt ? row.endsAt.toISOString() : null;
     }
     for (const row of sourcings) {
       const current = map.get(row.companyId);
       if (!current || !row.plan) continue;
       current.sourcingPlanCode = row.plan.code;
       current.sourcingPlanName = row.plan.name;
+      current.sourcingPlanEndsAt = row.endsAt ? row.endsAt.toISOString() : null;
+    }
+    return map;
+  }
+
+  private async loadCreditBalances(companyIds: string[]) {
+    const map = new Map<string, number>();
+    if (companyIds.length === 0) return map;
+    const accounts = await this.prisma.billingCreditAccount.findMany({
+      where: { companyId: { in: companyIds } },
+      select: { companyId: true, balance: true },
+    });
+    for (const acc of accounts) {
+      map.set(acc.companyId, acc.balance);
     }
     return map;
   }
@@ -450,9 +597,12 @@ export class AdminCompaniesService {
     plans?: {
       platformPlanCode: string | null;
       platformPlanName: string | null;
+      platformPlanEndsAt: string | null;
       sourcingPlanCode: string | null;
       sourcingPlanName: string | null;
+      sourcingPlanEndsAt: string | null;
     },
+    creditBalance = 0,
   ): AdminCompanyListItem {
     const brand =
       row.profile && typeof row.profile === 'object' && !Array.isArray(row.profile)
@@ -475,8 +625,13 @@ export class AdminCompaniesService {
       createdAt: row.createdAt.toISOString(),
       platformPlanCode: plans?.platformPlanCode ?? null,
       platformPlanName: plans?.platformPlanName ?? null,
+      platformPlanEndsAt: plans?.platformPlanEndsAt ?? null,
       sourcingPlanCode: plans?.sourcingPlanCode ?? null,
       sourcingPlanName: plans?.sourcingPlanName ?? null,
+      sourcingPlanEndsAt: plans?.sourcingPlanEndsAt ?? null,
+      creditBalance,
+      referredByCtvCode: row.referredByCtv?.code ?? null,
+      referredByCtvName: row.referredByCtv?.name ?? null,
     };
   }
 }

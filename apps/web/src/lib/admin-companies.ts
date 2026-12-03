@@ -13,6 +13,9 @@ export async function fetchAdminCompanies(
 ): Promise<AdminCompanyListPage> {
   const qs = new URLSearchParams();
   if (params.status) qs.set('status', params.status);
+  if (params.verification) qs.set('verification', params.verification);
+  if (params.planFilter) qs.set('planFilter', params.planFilter);
+  if (params.sort) qs.set('sort', params.sort);
   if (params.q) qs.set('q', params.q);
   if (params.page) qs.set('page', String(params.page));
   if (params.limit) qs.set('limit', String(params.limit));
@@ -47,6 +50,13 @@ export async function updateAdminCompany(
   body: UpdateAdminCompanyRequest,
 ): Promise<AdminCompanyDetail> {
   return apiRequest<AdminCompanyDetail>(`/admin/companies/${id}`, { method: 'PATCH', body });
+}
+
+export async function deleteAdminCompany(id: string, note?: string): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>(`/admin/companies/${id}`, {
+    method: 'DELETE',
+    body: note?.trim() ? { note: note.trim() } : {},
+  });
 }
 
 /** SuperAdmin tải file Giấy phép ĐKKD riêng tư (Bearer) → blob URL. */

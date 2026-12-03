@@ -2,12 +2,34 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { Building2, Search, X } from 'lucide-react';
+import {
+  Ban,
+  Briefcase,
+  Building2,
+  CheckCircle2,
+  Coins,
+  ExternalLink,
+  Eye,
+  Package,
+  PauseCircle,
+  Pencil,
+  Save,
+  Search,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { CompanyStatus, type AdminCompanyListItem } from '@industriallink/contracts';
+import {
+  CompanyStatus,
+  JobStatus,
+  type AdminCompanyDetail,
+  type AdminCompanyListItem,
+  type AdminCompanyListQuery,
+} from '@industriallink/contracts';
 import { AdminShell } from '@/components/admin-shell';
-import { Button, Card, Input } from '@/components/ui';
+import { Button, Card, Input, Select } from '@/components/ui';
 import {
   assignAdminCompanyPlan,
   assignAdminCompanySourcingPlan,
@@ -17,7 +39,13 @@ import {
   unassignAdminCompanySourcingPlan,
 } from '@/lib/admin-billing';
 import { ApiError } from '@/lib/api';
-import { fetchAdminCompanies, updateAdminCompany } from '@/lib/admin-companies';
+import {
+  deleteAdminCompany,
+  fetchAdminCompanies,
+  fetchAdminCompany,
+  updateAdminCompany,
+} from '@/lib/admin-companies';
+import { siteUrl } from '@/lib/public-paths';
 
 const TABS: Array<{ value: CompanyStatus | ''; label: string }> = [
   { value: '', label: 'Tất cả' },
@@ -51,18 +79,89 @@ function trustTone(score: number): string {
   return 'text-rose-600';
 }
 
+function formatDateShort(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
+function daysLeftBadge(iso?: string | null): { label: string; warn: boolean } | null {
+  if (!iso) return null;
+  const diff = Math.ceil((new Date(iso).getTime() - Date.now()) / 86_400_000);
+  if (diff < 0) return { label: `Hết hạn ${Math.abs(diff)}n`, warn: true };
+  if (diff === 0) return { label: 'Hết hạn hôm nay', warn: true };
+  return { label: `Còn ${diff} ngày`, warn: diff <= 5 };
+}
+
+type PendingCompanyAction =
+  | {
+      kind: 'status';
+      company: AdminCompanyListItem;
+      nextStatus: CompanyStatus;
+      title: string;
+      description: string;
+      confirmLabel: string;
+      tone: 'navy' | 'danger';
+    }
+  | {
+      kind: 'delete';
+      company: AdminCompanyListItem;
+      title: string;
+      description: string;
+      confirmLabel: string;
+      tone: 'danger';
+    };
+
 export function AdminCompaniesPage() {
   const qc = useQueryClient();
   const [status, setStatus] = useState<CompanyStatus | ''>('');
+  const [verification, setVerification] = useState<
+    NonNullable<AdminCompanyListQuery['verification']> | ''
+  >('');
+  const [planFilter, setPlanFilter] = useState<
+    NonNullable<AdminCompanyListQuery['planFilter']> | ''
+  >('');
+  const [sort, setSort] = useState<NonNullable<AdminCompanyListQuery['sort']>>('newest');
   const [qInput, setQInput] = useState('');
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [picking, setPicking] = useState<AdminCompanyListItem | null>(null);
 
-  const query = useMemo(
-    () => ({ status: status || undefined, q: q || undefined, page, limit: 50 }),
-    [status, q, page],
+  // Quick Detail & Quick Edit Drawer
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<'overview' | 'edit'>('overview');
+  const [editDraft, setEditDraft] = useState<{
+    name: string;
+    taxCode: string;
+    industry: string;
+    website: string;
+    address: string;
+    trustScore: string;
+    verified: boolean;
+    trustedEmployer: boolean;
+    note: string;
+  } | null>(null);
+  const [drawerError, setDrawerError] = useState<string | null>(null);
+
+  // Confirm Modal with Audit Note
+  const [pendingAction, setPendingAction] = useState<PendingCompanyAction | null>(null);
+  const [actionNote, setActionNote] = useState('');
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  const query = useMemo<AdminCompanyListQuery>(
+    () => ({
+      status: status || undefined,
+      verification: verification || undefined,
+      planFilter: planFilter || undefined,
+      sort,
+      q: q || undefined,
+      page,
+      limit: 50,
+    }),
+    [status, verification, planFilter, sort, q, page],
   );
 
   const { data, isLoading } = useQuery({
@@ -70,42 +169,157 @@ export function AdminCompaniesPage() {
     queryFn: () => fetchAdminCompanies(query),
   });
 
+  const detailQuery = useQuery({
+    queryKey: ['admin-company', detailId],
+    queryFn: () => fetchAdminCompany(detailId!),
+    enabled: Boolean(detailId),
+  });
+
+  function openDetail(id: string, tab: 'overview' | 'edit' = 'overview') {
+    setDrawerError(null);
+    setDetailId(id);
+    setDrawerTab(tab);
+    setEditDraft(null);
+  }
+
+  function startEditDraft(detail: AdminCompanyDetail) {
+    setDrawerError(null);
+    setEditDraft({
+      name: detail.name,
+      taxCode: detail.taxCode ?? '',
+      industry: detail.industry ?? '',
+      website: detail.website ?? '',
+      address: detail.address ?? '',
+      trustScore: String(detail.trustScore),
+      verified: detail.verified,
+      trustedEmployer: detail.trustedEmployer,
+      note: '',
+    });
+    setDrawerTab('edit');
+  }
+
+  useEffect(() => {
+    if (drawerTab === 'edit' && !editDraft && detailQuery.data && detailQuery.data.id === detailId) {
+      startEditDraft(detailQuery.data);
+    }
+  }, [drawerTab, editDraft, detailQuery.data, detailId]);
+
   const patchMutation = useMutation({
-    mutationFn: (vars: { id: string; status: CompanyStatus; name: string }) =>
-      updateAdminCompany(vars.id, { status: vars.status }),
-    onSuccess: async () => {
+    mutationFn: (vars: { id: string; body: Parameters<typeof updateAdminCompany>[1] }) =>
+      updateAdminCompany(vars.id, vars.body),
+    onSuccess: async (_res, vars) => {
       setError(null);
+      setDrawerError(null);
+      setModalError(null);
+      setPendingAction(null);
+      setActionNote('');
+      if (drawerTab === 'edit') {
+        setDrawerTab('overview');
+        setNotice('Đã lưu chỉnh sửa thông tin công ty và ghi Audit Log.');
+      } else {
+        setNotice('Đã cập nhật trạng thái công ty.');
+      }
+      await qc.invalidateQueries({ queryKey: ['admin-companies'] });
+      if (detailId === vars.id) {
+        await qc.invalidateQueries({ queryKey: ['admin-company', detailId] });
+      }
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : 'Thao tác thất bại';
+      setError(msg);
+      setDrawerError(msg);
+      setModalError(msg);
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (vars: { id: string; note?: string }) => deleteAdminCompany(vars.id, vars.note),
+    onSuccess: async (_res, vars) => {
+      setError(null);
+      setModalError(null);
+      setPendingAction(null);
+      setActionNote('');
+      if (detailId === vars.id) setDetailId(null);
+      setNotice('Đã xoá mềm công ty, đóng các tin đang đăng và ghi Audit Log.');
       await qc.invalidateQueries({ queryKey: ['admin-companies'] });
     },
     onError: (err) => {
-      setError(err instanceof ApiError ? err.message : 'Thao tác thất bại');
+      const msg = err instanceof ApiError ? err.message : 'Xoá công ty thất bại';
+      setModalError(msg);
+      setError(msg);
     },
   });
 
   const counts = data?.counts;
   const items = data?.items ?? [];
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
-  const pendingId = patchMutation.isPending ? patchMutation.variables?.id : undefined;
+  const pendingId = patchMutation.isPending
+    ? patchMutation.variables?.id
+    : deleteMutation.isPending
+      ? deleteMutation.variables?.id
+      : undefined;
 
-  function setCompanyStatus(item: AdminCompanyListItem, next: CompanyStatus) {
-    const warn =
-      next === CompanyStatus.Suspended
-        ? `Treo "${item.name}"? Mọi tin đang đăng sẽ bị ẩn.`
-        : next === CompanyStatus.Banned
-          ? `Cấm "${item.name}"? Mọi tin đang đăng sẽ bị đóng.`
-          : `Kích hoạt lại "${item.name}"? Tin đã ẩn/đóng không tự hiện — mở ở Tin tuyển dụng nếu cần.`;
-    if (!window.confirm(warn)) return;
-    patchMutation.mutate({ id: item.id, status: next, name: item.name });
+  function requestStatusChange(item: AdminCompanyListItem, next: CompanyStatus) {
+    setModalError(null);
+    setActionNote('');
+    if (next === CompanyStatus.Suspended) {
+      setPendingAction({
+        kind: 'status',
+        company: item,
+        nextStatus: next,
+        title: 'Treo công ty tuyển dụng',
+        description:
+          'Mọi tin tuyển dụng đang đăng của công ty này sẽ bị tạm ẩn khỏi trang công khai.',
+        confirmLabel: 'Xác nhận treo công ty',
+        tone: 'navy',
+      });
+    } else if (next === CompanyStatus.Banned) {
+      setPendingAction({
+        kind: 'status',
+        company: item,
+        nextStatus: next,
+        title: 'Cấm công ty trên nền tảng',
+        description:
+          'Mọi tin tuyển dụng đang đăng sẽ bị đóng ngay lập tức và gỡ khỏi chỉ mục tìm kiếm.',
+        confirmLabel: 'Xác nhận cấm công ty',
+        tone: 'danger',
+      });
+    } else {
+      setPendingAction({
+        kind: 'status',
+        company: item,
+        nextStatus: next,
+        title: 'Kích hoạt lại công ty',
+        description:
+          'Công ty sẽ hoạt động trở lại. Các tin đã ẩn/đóng trước đó không tự mở lại — bạn có thể mở lại ở trang Tin tuyển dụng nếu cần.',
+        confirmLabel: 'Kích hoạt lại',
+        tone: 'navy',
+      });
+    }
+  }
+
+  function requestDeleteCompany(item: AdminCompanyListItem) {
+    setModalError(null);
+    setActionNote('');
+    setPendingAction({
+      kind: 'delete',
+      company: item,
+      title: 'Xoá mềm công ty (Soft Delete)',
+      description:
+        'Công ty sẽ bị ẩn khỏi danh sách quản lý, toàn bộ tin đang đăng sẽ bị đóng và thao tác được lưu vào Audit Log.',
+      confirmLabel: 'Xoá công ty này',
+      tone: 'danger',
+    });
   }
 
   return (
-    <AdminShell>
+    <AdminShell fullWidth>
       <div className="admin-dash-rise">
         <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#E8872A]">Nền tảng</p>
         <h1 className="cms-page-title mt-1.5">Công ty</h1>
         <div className="brand-accent-bar mt-2" />
-        <p className="cms-page-subtitle max-w-2xl">
-          Danh sách NTD trên nền tảng — treo / cấm, xem thành viên và tin. Đơn xin huy hiệu nằm ở{' '}
+        <p className="cms-page-subtitle max-w-3xl">
+          Quản trị toàn bộ doanh nghiệp NTD — theo dõi gói &amp; số dư Credit, sửa nhanh thông tin, treo / cấm / xoá công ty test. Đơn xin huy hiệu nằm ở{' '}
           <Link href="/admin/verification" className="font-semibold text-[#E8872A] hover:underline">
             Xác minh NTD
           </Link>
@@ -142,28 +356,91 @@ export function AdminCompaniesPage() {
       </div>
 
       <form
-        className="mt-4 flex gap-2"
+        className="mt-4 flex flex-wrap items-center gap-2.5"
         onSubmit={(e) => {
           e.preventDefault();
           setPage(1);
           setQ(qInput.trim());
         }}
       >
-        <div className="relative max-w-md flex-1">
+        <div className="relative min-w-[240px] flex-[2_1_260px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <Input
             className="pl-9"
-            placeholder="Tìm tên, mã, mã số thuế…"
+            placeholder="Tìm tên công ty, mã COM, mã số thuế, ngành…"
             value={qInput}
             onChange={(e) => setQInput(e.target.value)}
           />
         </div>
-        <Button type="submit" variant="outline" className="!rounded-xl hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]">
+        <div className="min-w-[165px] flex-[1_1_165px]">
+          <Select
+            value={verification}
+            onChange={(e) => {
+              setVerification(
+                e.target.value as NonNullable<AdminCompanyListQuery['verification']> | '',
+              );
+              setPage(1);
+            }}
+          >
+            <option value="">Mọi xác minh</option>
+            <option value="verified">Đã xác minh (Verified)</option>
+            <option value="unverified">Chưa xác minh</option>
+            <option value="missing_tax">Thiếu mã số thuế</option>
+          </Select>
+        </div>
+        <div className="min-w-[175px] flex-[1_1_175px]">
+          <Select
+            value={planFilter}
+            onChange={(e) => {
+              setPlanFilter(
+                e.target.value as NonNullable<AdminCompanyListQuery['planFilter']> | '',
+              );
+              setPage(1);
+            }}
+          >
+            <option value="">Mọi gói dịch vụ</option>
+            <option value="paid">Có gói trả phí</option>
+            <option value="free">Chỉ dùng Khám phá / Free</option>
+            <option value="sourcing">Đang dùng gói Săn</option>
+          </Select>
+        </div>
+        <div className="min-w-[175px] flex-[1_1_175px]">
+          <Select
+            value={sort}
+            onChange={(e) => {
+              setSort(e.target.value as NonNullable<AdminCompanyListQuery['sort']>);
+              setPage(1);
+            }}
+          >
+            <option value="newest">Mới đăng ký nhất</option>
+            <option value="trust_desc">Trust cao → thấp</option>
+            <option value="trust_asc">Trust thấp → cao</option>
+            <option value="jobs_desc">Nhiều tin nhất</option>
+          </Select>
+        </div>
+        <Button
+          type="submit"
+          variant="outline"
+          className="shrink-0 !rounded-xl px-4 hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]"
+        >
           Lọc
         </Button>
       </form>
 
-      {error ? (
+      {notice ? (
+        <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800">
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-xs font-semibold text-emerald-700 hover:underline"
+          >
+            Đóng
+          </button>
+        </div>
+      ) : null}
+
+      {error && !detailId && !pendingAction ? (
         <p className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
           {error}
         </p>
@@ -184,110 +461,226 @@ export function AdminCompaniesPage() {
           <table className="min-w-full divide-y divide-slate-100 text-left text-sm">
             <thead className="bg-[#f8fafc] text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <th className="px-3 py-2.5">Công ty</th>
-                <th className="px-3 py-2.5">Trust</th>
-                <th className="px-3 py-2.5">Trạng thái</th>
-                <th className="px-3 py-2.5">Huy hiệu</th>
-                <th className="px-3 py-2.5">TV / Tin</th>
-                <th className="px-3 py-2.5">Gói đăng ký</th>
-                <th className="px-3 py-2.5 text-right">Thao tác</th>
+                <th className="min-w-[280px] whitespace-nowrap px-4 py-3">Công ty</th>
+                <th className="whitespace-nowrap px-3 py-3 text-center">Trust &amp; Huy hiệu</th>
+                <th className="whitespace-nowrap px-3 py-3">Trạng thái</th>
+                <th className="whitespace-nowrap px-3 py-3">TV / Tin / Credit</th>
+                <th className="min-w-[210px] whitespace-nowrap px-3 py-3">Gói đăng ký</th>
+                <th className="whitespace-nowrap px-4 py-3 text-right">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
               {items.map((item) => {
                 const busy = pendingId === item.id;
+                const publicHref =
+                  item.status === CompanyStatus.Active
+                    ? `${siteUrl()}/cong-ty/${item.slug || item.id}`
+                    : null;
+                const platformExpiry = daysLeftBadge(item.platformPlanEndsAt);
+                const sourcingExpiry = daysLeftBadge(item.sourcingPlanEndsAt);
                 return (
-                  <tr key={item.id} className="admin-dash-row">
-                    <td className="px-3 py-3">
-                      <Link
-                        href={`/admin/companies/${item.id}`}
-                        className="font-semibold text-[#072348] hover:text-[#E8872A]"
-                      >
-                        {item.name}
-                      </Link>
-                      <p className="mt-0.5 font-mono text-[11px] text-slate-400">
-                        {item.code}
-                        {item.taxCode ? ` · MST ${item.taxCode}` : ''}
-                        {item.industry ? ` · ${item.industry}` : ''}
+                  <tr key={item.id} className="admin-dash-row align-top">
+                    <td className="px-4 py-3.5">
+                      <div className="flex items-start gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openDetail(item.id, 'overview')}
+                          className="text-left font-semibold leading-snug text-[#072348] transition hover:text-[#E8872A]"
+                        >
+                          {item.name}
+                        </button>
+                        {publicHref ? (
+                          <a
+                            href={publicHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Mở trang công ty công khai"
+                            className="mt-0.5 shrink-0 text-slate-400 hover:text-[#E8872A]"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        ) : null}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                        <span className="font-mono">{item.code}</span>
+                        {item.taxCode ? (
+                          <span className="font-mono text-slate-500">· MST {item.taxCode}</span>
+                        ) : (
+                          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">
+                            Chưa có MST
+                          </span>
+                        )}
+                        <span>· ĐK {formatDateShort(item.createdAt)}</span>
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                        {item.industry ? <span className="truncate max-w-[300px]">{item.industry}</span> : null}
+                        {item.referredByCtvCode ? (
+                          <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                            CTV: {item.referredByCtvName || item.referredByCtvCode}
+                          </span>
+                        ) : null}
+                      </div>
+                    </td>
+
+                    <td className="whitespace-nowrap px-3 py-3.5 text-center">
+                      <p className={clsx('text-sm font-bold tabular-nums', trustTone(item.trustScore))}>
+                        {item.trustScore}
                       </p>
+                      <div className="mt-1 flex items-center justify-center gap-1 text-[10px]">
+                        {item.verified ? (
+                          <span className="rounded bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-700">
+                            Verified
+                          </span>
+                        ) : null}
+                        {item.trustedEmployer ? (
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700">
+                            Trusted
+                          </span>
+                        ) : null}
+                        {!item.verified && !item.trustedEmployer ? (
+                          <span className="text-slate-300">—</span>
+                        ) : null}
+                      </div>
                     </td>
-                    <td className={clsx('px-3 py-3 font-bold', trustTone(item.trustScore))}>
-                      {item.trustScore}
-                    </td>
-                    <td className="px-3 py-3">
+
+                    <td className="whitespace-nowrap px-3 py-3.5">
                       <span
                         className={clsx(
-                          'inline-flex rounded-md px-2 py-0.5 text-[11px] font-semibold ring-1',
+                          'inline-flex whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-semibold ring-1',
                           statusBadge(item.status),
                         )}
                       >
                         {STATUS_LABEL[item.status]}
                       </span>
                     </td>
-                    <td className="px-3 py-3 text-[11px] text-slate-500">
-                      {item.verified ? (
-                        <span className="mr-1 rounded bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-700">
-                          Verified
+
+                    <td className="whitespace-nowrap px-3 py-3.5 text-xs">
+                      <div className="flex items-center gap-1.5 text-slate-700">
+                        <span className="inline-flex items-center gap-1 font-medium">
+                          <Users className="h-3.5 w-3.5 text-slate-400" />
+                          {item.memberCount} TV
                         </span>
-                      ) : null}
-                      {item.trustedEmployer ? (
-                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700">
-                          Trusted
-                        </span>
-                      ) : null}
-                      {!item.verified && !item.trustedEmployer ? '—' : null}
-                    </td>
-                    <td className="px-3 py-3 text-slate-600">
-                      {item.memberCount} TV · {item.publishedJobCount}/{item.jobCount} đăng
-                    </td>
-                    <td className="px-3 py-3">
-                      <div className="flex max-w-[220px] flex-col items-start gap-1">
-                        <PlanTag label={item.platformPlanName} empty="Chưa gán gói tin" />
-                        <PlanTag label={item.sourcingPlanName} empty="Chưa gán gói Săn" muted />
-                        <button
-                          type="button"
-                          className="text-[11px] font-semibold text-[#E8872A] hover:underline"
-                          onClick={() => setPicking(item)}
+                        <span className="text-slate-300">·</span>
+                        <Link
+                          href="/admin/jobs"
+                          title="Quản lý tin tuyển dụng"
+                          className="inline-flex items-center gap-1 font-semibold text-[#0B468C] hover:underline"
                         >
-                          Chọn gói
-                        </button>
+                          <Briefcase className="h-3.5 w-3.5" />
+                          {item.publishedJobCount}/{item.jobCount} đăng
+                        </Link>
+                      </div>
+                      <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-[#B85D0B]">
+                        <Coins className="h-3.5 w-3.5 text-[#E8872A]" />
+                        {(item.creditBalance ?? 0).toLocaleString('vi-VN')} Credit
+                      </p>
+                    </td>
+
+                    <td className="whitespace-nowrap px-3 py-3.5">
+                      <div className="flex flex-col items-start gap-1">
+                        <div className="flex items-center gap-1.5">
+                          <PlanTag label={item.platformPlanName} empty="Chưa gán gói tin" />
+                          {platformExpiry ? (
+                            <span
+                              className={clsx(
+                                'text-[10px]',
+                                platformExpiry.warn ? 'font-semibold text-rose-600' : 'text-slate-400',
+                              )}
+                            >
+                              {platformExpiry.label}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <PlanTag label={item.sourcingPlanName} empty="Chưa gán gói Săn" muted />
+                          {sourcingExpiry ? (
+                            <span
+                              className={clsx(
+                                'text-[10px]',
+                                sourcingExpiry.warn ? 'font-semibold text-rose-600' : 'text-slate-400',
+                              )}
+                            >
+                              {sourcingExpiry.label}
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
                     </td>
-                    <td className="px-3 py-3">
-                      <div className="flex flex-wrap justify-end gap-1.5">
-                        {item.status !== CompanyStatus.Active ? (
-                          <Button
+
+                    <td className="whitespace-nowrap px-4 py-3.5">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openDetail(item.id, 'overview')}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-[#072348] transition hover:border-[#0B468C] hover:bg-slate-50"
+                        >
+                          <Eye className="h-3.5 w-3.5 text-[#0B468C]" /> Xem
+                        </button>
+                        <div className="flex items-center overflow-hidden rounded-lg border border-slate-200 bg-white divide-x divide-slate-200">
+                          <button
                             type="button"
-                            variant="outline"
-                            className="px-2.5 py-1.5 text-xs"
-                            disabled={busy}
-                            onClick={() => setCompanyStatus(item, CompanyStatus.Active)}
+                            title="Sửa nhanh thông tin công ty"
+                            aria-label="Sửa nhanh thông tin công ty"
+                            onClick={() => openDetail(item.id, 'edit')}
+                            className="inline-flex h-8 w-8 items-center justify-center text-slate-600 transition hover:bg-slate-50 hover:text-[#072348]"
                           >
-                            Kích hoạt
-                          </Button>
-                        ) : null}
-                        {item.status !== CompanyStatus.Suspended ? (
-                          <Button
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
                             type="button"
-                            variant="outline"
-                            className="px-2.5 py-1.5 text-xs"
-                            disabled={busy}
-                            onClick={() => setCompanyStatus(item, CompanyStatus.Suspended)}
+                            title="Chọn / đổi gói đăng ký"
+                            aria-label="Chọn gói"
+                            onClick={() => setPicking(item)}
+                            className="inline-flex h-8 w-8 items-center justify-center text-[#E8872A] transition hover:bg-[#FFF8F1] hover:text-[#B85D0B]"
                           >
-                            Treo
-                          </Button>
-                        ) : null}
-                        {item.status !== CompanyStatus.Banned ? (
-                          <Button
+                            <Package className="h-3.5 w-3.5" />
+                          </button>
+                          {item.status !== CompanyStatus.Active ? (
+                            <button
+                              type="button"
+                              title="Kích hoạt lại công ty"
+                              aria-label="Kích hoạt lại"
+                              disabled={busy}
+                              onClick={() => requestStatusChange(item, CompanyStatus.Active)}
+                              className="inline-flex h-8 w-8 items-center justify-center text-emerald-600 transition hover:bg-emerald-50 disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              title="Treo công ty (tạm ẩn tin)"
+                              aria-label="Treo công ty"
+                              disabled={busy}
+                              onClick={() => requestStatusChange(item, CompanyStatus.Suspended)}
+                              className="inline-flex h-8 w-8 items-center justify-center text-amber-600 transition hover:bg-amber-50 disabled:opacity-50"
+                            >
+                              <PauseCircle className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {item.status !== CompanyStatus.Banned ? (
+                            <button
+                              type="button"
+                              title="Cấm công ty (đóng tin)"
+                              aria-label="Cấm công ty"
+                              disabled={busy}
+                              onClick={() => requestStatusChange(item, CompanyStatus.Banned)}
+                              className="inline-flex h-8 w-8 items-center justify-center text-slate-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+                            >
+                              <Ban className="h-3.5 w-3.5" />
+                            </button>
+                          ) : null}
+                          <button
                             type="button"
-                            variant="outline"
-                            className="px-2.5 py-1.5 text-xs"
+                            title="Xoá mềm công ty rác / test"
+                            aria-label="Xoá mềm công ty"
                             disabled={busy}
-                            onClick={() => setCompanyStatus(item, CompanyStatus.Banned)}
+                            onClick={() => requestDeleteCompany(item)}
+                            className="inline-flex h-8 w-8 items-center justify-center text-rose-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
                           >
-                            Cấm
-                          </Button>
-                        ) : null}
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </td>
                   </tr>
@@ -319,6 +712,465 @@ export function AdminCompaniesPage() {
         </div>
       ) : null}
 
+      {/* Quick Detail & Quick Edit Drawer */}
+      {detailId ? (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
+          onClick={() => setDetailId(null)}
+        >
+          <div
+            className="flex h-full w-full max-w-xl flex-col bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#E8872A]">
+                  Hồ sơ doanh nghiệp
+                </p>
+                <h2 className="mt-0.5 truncate text-base font-bold text-[#072348]">
+                  {detailQuery.data?.name ?? 'Đang tải…'}
+                </h2>
+                {detailQuery.data ? (
+                  <p className="truncate text-xs text-slate-500">
+                    <span className="font-mono">{detailQuery.data.code}</span>
+                    {detailQuery.data.taxCode ? ` · MST ${detailQuery.data.taxCode}` : ' · Chưa có MST'}
+                  </p>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                aria-label="Đóng"
+                onClick={() => setDetailId(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5 text-sm">
+              {detailQuery.isLoading ? (
+                <div className="space-y-2.5">
+                  <div className="admin-dash-skel h-20 rounded-xl" />
+                  <div className="admin-dash-skel h-36 rounded-xl" />
+                </div>
+              ) : detailQuery.data ? (
+                <>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrawerError(null);
+                        setDrawerTab('overview');
+                      }}
+                      className={clsx(
+                        'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition',
+                        drawerTab === 'overview'
+                          ? 'bg-[#072348] text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200',
+                      )}
+                    >
+                      <Eye className="h-3.5 w-3.5" /> Tổng quan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startEditDraft(detailQuery.data!)}
+                      className={clsx(
+                        'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition',
+                        drawerTab === 'edit'
+                          ? 'bg-[#072348] text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200',
+                      )}
+                    >
+                      <Pencil className="h-3.5 w-3.5" /> Sửa nhanh thông tin
+                    </button>
+                  </div>
+
+                  {drawerError ? (
+                    <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                      {drawerError}
+                    </p>
+                  ) : null}
+
+                  {drawerTab === 'edit' && editDraft ? (
+                    <form
+                      className="space-y-3"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const parsedTrust = Math.min(
+                          100,
+                          Math.max(0, Math.round(Number(editDraft.trustScore) || 0)),
+                        );
+                        patchMutation.mutate({
+                          id: detailQuery.data!.id,
+                          body: {
+                            name: editDraft.name.trim(),
+                            taxCode: editDraft.taxCode.trim() || null,
+                            industry: editDraft.industry.trim() || null,
+                            website: editDraft.website.trim() || null,
+                            address: editDraft.address.trim() || null,
+                            trustScore: parsedTrust,
+                            verified: editDraft.verified,
+                            trustedEmployer: editDraft.trustedEmployer,
+                            note: editDraft.note.trim() || undefined,
+                          },
+                        });
+                      }}
+                    >
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Tên công ty
+                        <Input
+                          className="mt-1"
+                          value={editDraft.name}
+                          onChange={(e) => setEditDraft({ ...editDraft, name: e.target.value })}
+                          required
+                          minLength={2}
+                        />
+                      </label>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label className="block text-xs font-semibold text-[#072348]">
+                          Mã số thuế
+                          <Input
+                            className="mt-1"
+                            value={editDraft.taxCode}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, taxCode: e.target.value })
+                            }
+                            placeholder="VD: 0108582106"
+                          />
+                        </label>
+                        <label className="block text-xs font-semibold text-[#072348]">
+                          Điểm tín nhiệm (0–100)
+                          <Input
+                            type="number"
+                            min={0}
+                            max={100}
+                            className="mt-1"
+                            value={editDraft.trustScore}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, trustScore: e.target.value })
+                            }
+                          />
+                        </label>
+                      </div>
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Ngành nghề
+                        <Input
+                          className="mt-1"
+                          value={editDraft.industry}
+                          onChange={(e) =>
+                            setEditDraft({ ...editDraft, industry: e.target.value })
+                          }
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Website
+                        <Input
+                          className="mt-1"
+                          value={editDraft.website}
+                          onChange={(e) =>
+                            setEditDraft({ ...editDraft, website: e.target.value })
+                          }
+                          placeholder="https://..."
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Địa chỉ
+                        <Input
+                          className="mt-1"
+                          value={editDraft.address}
+                          onChange={(e) =>
+                            setEditDraft({ ...editDraft, address: e.target.value })
+                          }
+                        />
+                      </label>
+                      <div className="flex flex-wrap gap-4 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-[#072348]">
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={editDraft.verified}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, verified: e.target.checked })
+                            }
+                            className="h-4 w-4 rounded border-slate-300 accent-[#072348]"
+                          />
+                          Huy hiệu Verified
+                        </label>
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={editDraft.trustedEmployer}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, trustedEmployer: e.target.checked })
+                            }
+                            className="h-4 w-4 rounded border-slate-300 accent-[#072348]"
+                          />
+                          Trusted Employer
+                        </label>
+                      </div>
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Ghi chú Audit (tuỳ chọn)
+                        <Input
+                          className="mt-1"
+                          value={editDraft.note}
+                          onChange={(e) => setEditDraft({ ...editDraft, note: e.target.value })}
+                          placeholder="VD: Bổ sung MST theo GPKD đã đối chiếu..."
+                        />
+                      </label>
+                      <div className="flex justify-end gap-2 pt-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => setDrawerTab('overview')}
+                        >
+                          Huỷ
+                        </Button>
+                        <button
+                          type="submit"
+                          disabled={patchMutation.isPending}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#072348] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#0B468C] disabled:opacity-50"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          {patchMutation.isPending ? 'Đang lưu…' : 'Lưu thay đổi'}
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 p-4 text-xs sm:grid-cols-3">
+                        <div>
+                          <p className="text-slate-400">Trạng thái</p>
+                          <span
+                            className={clsx(
+                              'mt-1 inline-flex rounded-md px-2 py-0.5 text-[11px] font-semibold ring-1',
+                              statusBadge(detailQuery.data.status),
+                            )}
+                          >
+                            {STATUS_LABEL[detailQuery.data.status]}
+                          </span>
+                        </div>
+                        <div>
+                          <p className="text-slate-400">Điểm tín nhiệm</p>
+                          <p
+                            className={clsx(
+                              'mt-0.5 text-base font-bold',
+                              trustTone(detailQuery.data.trustScore),
+                            )}
+                          >
+                            {detailQuery.data.trustScore}/100
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-400">Số dư Credit</p>
+                          <p className="mt-0.5 text-base font-bold text-[#E8872A]">
+                            {(detailQuery.data.creditBalance ?? 0).toLocaleString('vi-VN')}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-400">Gói Tin đăng</p>
+                          <p className="mt-0.5 font-semibold text-[#072348]">
+                            {detailQuery.data.platformPlanName ?? 'Chưa gán'}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-400">Gói Săn nhân sự</p>
+                          <p className="mt-0.5 font-semibold text-[#072348]">
+                            {detailQuery.data.sourcingPlanName ?? 'Chưa gán'}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-400">Ngày đăng ký</p>
+                          <p className="mt-0.5 font-semibold text-slate-800">
+                            {formatDateShort(detailQuery.data.createdAt)}
+                          </p>
+                        </div>
+                        {detailQuery.data.referredByCtvCode ? (
+                          <div className="col-span-2 sm:col-span-3">
+                            <p className="text-slate-400">CTV giới thiệu</p>
+                            <p className="mt-0.5 font-semibold text-indigo-700">
+                              {detailQuery.data.referredByCtvName} ({detailQuery.data.referredByCtvCode})
+                            </p>
+                          </div>
+                        ) : null}
+                        {detailQuery.data.address ? (
+                          <div className="col-span-2 sm:col-span-3">
+                            <p className="text-slate-400">Địa chỉ</p>
+                            <p className="mt-0.5 text-slate-700">{detailQuery.data.address}</p>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <div>
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#072348]">
+                          Thành viên ({detailQuery.data.members.length})
+                        </h3>
+                        {detailQuery.data.members.length === 0 ? (
+                          <p className="mt-1.5 text-xs text-slate-400">Chưa có thành viên.</p>
+                        ) : (
+                          <ul className="mt-2 divide-y divide-slate-100 rounded-xl border border-slate-100 bg-white">
+                            {detailQuery.data.members.map((m) => (
+                              <li key={m.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                                <div className="min-w-0">
+                                  <p className="truncate font-semibold text-slate-800">{m.displayName}</p>
+                                  <p className="truncate text-[11px] text-slate-400">{m.email}</p>
+                                </div>
+                                <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                  {m.roleInCompany}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+
+                      <div>
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#072348]">
+                          Tin tuyển dụng ({detailQuery.data.jobs.length})
+                        </h3>
+                        {detailQuery.data.jobs.length === 0 ? (
+                          <p className="mt-1.5 text-xs text-slate-400">Chưa có tin tuyển dụng nào.</p>
+                        ) : (
+                          <ul className="mt-2 divide-y divide-slate-100 rounded-xl border border-slate-100 bg-white">
+                            {detailQuery.data.jobs.slice(0, 8).map((j) => (
+                              <li key={j.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                                <div className="min-w-0">
+                                  <p className="truncate font-semibold text-[#072348]">{j.title}</p>
+                                  <p className="font-mono text-[10px] text-slate-400">
+                                    {j.code} · {formatDateShort(j.publishedAt)}
+                                  </p>
+                                </div>
+                                <span
+                                  className={clsx(
+                                    'shrink-0 rounded px-2 py-0.5 text-[10px] font-semibold',
+                                    j.status === JobStatus.Published
+                                      ? 'bg-emerald-50 text-emerald-700'
+                                      : 'bg-slate-100 text-slate-600',
+                                  )}
+                                >
+                                  {j.status}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </>
+              ) : (
+                <p className="text-sm text-rose-600">Không tải được chi tiết công ty.</p>
+              )}
+            </div>
+
+            {detailQuery.data ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-5 py-3">
+                <Link
+                  href={`/admin/companies/${detailQuery.data.id}`}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B468C] hover:underline"
+                >
+                  Mở trang chi tiết đầy đủ <ExternalLink className="h-3.5 w-3.5" />
+                </Link>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="px-3 py-1.5 text-xs"
+                    onClick={() => setPicking(detailQuery.data!)}
+                  >
+                    <Package className="h-3.5 w-3.5 text-[#E8872A]" /> Chọn gói
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="border-rose-200 px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-50"
+                    onClick={() => requestDeleteCompany(detailQuery.data!)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Xoá mềm
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Confirm Modal kèm lý do Audit Log */}
+      {pendingAction ? (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
+          onClick={() => {
+            if (!patchMutation.isPending && !deleteMutation.isPending) {
+              setPendingAction(null);
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-bold text-[#072348]">{pendingAction.title}</h3>
+            <p className="mt-1 text-xs font-semibold text-slate-700">
+              {pendingAction.company.code} · {pendingAction.company.name}
+            </p>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+              {pendingAction.description}
+            </p>
+
+            <label className="mt-4 block text-xs font-semibold text-[#072348]">
+              Lý do / ghi chú nội bộ (tuỳ chọn — lưu Audit Log)
+              <textarea
+                rows={3}
+                value={actionNote}
+                onChange={(e) => setActionNote(e.target.value)}
+                placeholder="VD: Công ty test nội bộ, tin tuyển dụng vi phạm, chưa cung cấp GPKD..."
+                className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#0B468C]"
+              />
+            </label>
+
+            {modalError ? (
+              <p className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                {modalError}
+              </p>
+            ) : null}
+
+            <div className="mt-4 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={patchMutation.isPending || deleteMutation.isPending}
+                onClick={() => setPendingAction(null)}
+              >
+                Huỷ
+              </Button>
+              <button
+                type="button"
+                disabled={patchMutation.isPending || deleteMutation.isPending}
+                onClick={() => {
+                  const note = actionNote.trim() || undefined;
+                  if (pendingAction.kind === 'status') {
+                    patchMutation.mutate({
+                      id: pendingAction.company.id,
+                      body: { status: pendingAction.nextStatus, note },
+                    });
+                  } else {
+                    deleteMutation.mutate({ id: pendingAction.company.id, note });
+                  }
+                }}
+                className={clsx(
+                  'rounded-xl px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-50',
+                  pendingAction.tone === 'danger'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-[#072348] hover:bg-[#0B468C]',
+                )}
+              >
+                {patchMutation.isPending || deleteMutation.isPending
+                  ? 'Đang xử lý…'
+                  : pendingAction.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {picking ? (
         <PlanPicker
           company={picking}
@@ -326,7 +1178,9 @@ export function AdminCompaniesPage() {
           onSaved={async () => {
             setPicking(null);
             setError(null);
+            setNotice('Đã cập nhật gói dịch vụ cho công ty.');
             await qc.invalidateQueries({ queryKey: ['admin-companies'] });
+            if (detailId) await qc.invalidateQueries({ queryKey: ['admin-company', detailId] });
           }}
           onError={(message) => setError(message)}
         />
