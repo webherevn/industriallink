@@ -27,6 +27,27 @@ export interface AnalyticsSeriesPoint {
   prevAvgDurationMs: number;
 }
 
+export interface AnalyticsTopPage {
+  path: string;
+  title: string | null;
+  pageviews: number;
+  visitors: number;
+  avgDurationMs: number;
+  bounceRate: number | null;
+}
+
+export interface AnalyticsHeatmapCell {
+  dow: number;
+  hour: number;
+  hits: number;
+  visitors: number;
+}
+
+export interface AnalyticsFunnelStep {
+  step: string;
+  count: number;
+}
+
 export interface AnalyticsOverview extends AnalyticsPeriod {
   range: AnalyticsRange;
   segment: AnalyticsSegment;
@@ -34,7 +55,7 @@ export interface AnalyticsOverview extends AnalyticsPeriod {
   to: string;
   previous: AnalyticsPeriod;
   series: AnalyticsSeriesPoint[];
-  topPages: Array<{ path: string; pageviews: number; visitors: number; avgDurationMs: number }>;
+  topPages: AnalyticsTopPage[];
   landings: Array<{ path: string; sessions: number }>;
   exits: Array<{ path: string; sessions: number }>;
   topReferrers: Array<{ source: string; sessions: number }>;
@@ -43,6 +64,11 @@ export interface AnalyticsOverview extends AnalyticsPeriod {
   channels: Array<{ channel: string; sessions: number; visitors: number }>;
   browsers: Array<{ name: string; sessions: number }>;
   operatingSystems: Array<{ name: string; sessions: number }>;
+  heatmap: AnalyticsHeatmapCell[];
+  funnels: {
+    candidate: AnalyticsFunnelStep[];
+    recruiter: AnalyticsFunnelStep[];
+  };
 }
 
 export interface AnalyticsRealtime {
@@ -111,9 +137,13 @@ export function fetchAnalyticsSessions(
   page: number,
   q: string,
   segment: AnalyticsSegment = 'all',
+  device = '',
+  engagedOnly = false,
 ): Promise<AnalyticsSessionPage> {
   const qs = new URLSearchParams({ page: String(page), segment });
   if (q) qs.set('q', q);
+  if (device) qs.set('device', device);
+  if (engagedOnly) qs.set('engaged', '1');
   return apiRequest<AnalyticsSessionPage>(`/admin/analytics/sessions?${qs}`);
 }
 

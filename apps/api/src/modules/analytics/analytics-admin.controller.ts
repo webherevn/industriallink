@@ -37,8 +37,10 @@ export class AnalyticsAdminController {
     @Query('page') page?: string,
     @Query('q') q?: string,
     @Query('segment') segment?: string,
+    @Query('device') device?: string,
+    @Query('engaged') engaged?: string,
   ) {
-    return this.analytics.sessions(page, q, segment);
+    return this.analytics.sessions(page, q, segment, device, engaged);
   }
 
   @Get('sessions/:sessionId')

@@ -24,9 +24,17 @@ type SeriesRow = {
 };
 type PageRow = {
   path: string;
+  title: string | null;
   pageviews: number;
   visitors: number;
   avg_duration_ms: number;
+  bounce_rate: number | null;
+};
+type HeatmapRow = {
+  dow: number;
+  hour: number;
+  hits: number;
+  visitors: number;
 };
 type PathCountRow = { path: string; sessions: number };
 type SourceRow = { source: string; sessions: number };
@@ -337,22 +345,46 @@ export class AnalyticsService {
       contentGroups,
       channels,
       uaRows,
+      heatmapRows,
+      funnels,
     ] = await Promise.all([
       this.periodStats(range.from, range.to, segWhere),
       this.periodStats(previous.from, previous.to, segWhere),
       this.seriesQuery(range.from, range.to, bucket, segWhere),
       this.seriesQuery(previous.from, previous.to, bucket, segWhere),
       this.prisma.$queryRaw<PageRow[]>`
+        WITH range_hits AS (
+          SELECT path, title, visitor_id, session_id, duration_ms, created_at
+          FROM shared.analytics_hit
+          WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
+        ),
+        session_sizes AS (
+          SELECT
+            session_id,
+            (ARRAY_AGG(path ORDER BY created_at ASC))[1] AS landing,
+            COUNT(*)::int AS pv
+          FROM range_hits
+          GROUP BY session_id
+        ),
+        landing_bounce AS (
+          SELECT
+            landing AS path,
+            (COUNT(*) FILTER (WHERE pv = 1))::float / NULLIF(COUNT(*), 0) AS bounce_rate
+          FROM session_sizes
+          GROUP BY landing
+        )
         SELECT
-          path,
+          h.path,
+          (ARRAY_AGG(h.title ORDER BY h.created_at DESC) FILTER (WHERE h.title IS NOT NULL AND h.title <> ''))[1] AS title,
           COUNT(*)::int AS pageviews,
-          COUNT(DISTINCT visitor_id)::int AS visitors,
-          COALESCE(ROUND(AVG(NULLIF(duration_ms, 0)))::int, 0) AS avg_duration_ms
-        FROM shared.analytics_hit
-        WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
-        GROUP BY path
+          COUNT(DISTINCT h.visitor_id)::int AS visitors,
+          COALESCE(ROUND(AVG(NULLIF(h.duration_ms, 0)))::int, 0) AS avg_duration_ms,
+          lb.bounce_rate
+        FROM range_hits h
+        LEFT JOIN landing_bounce lb ON lb.path = h.path
+        GROUP BY h.path, lb.bounce_rate
         ORDER BY pageviews DESC
-        LIMIT 15
+        LIMIT 30
       `,
       this.edgePages(range.from, range.to, 'ASC', segWhere),
       this.edgePages(range.from, range.to, 'DESC', segWhere),
@@ -413,6 +445,17 @@ export class AnalyticsService {
         GROUP BY user_agent
         LIMIT 500
       `,
+      this.prisma.$queryRaw<HeatmapRow[]>`
+        SELECT
+          EXTRACT(DOW FROM (created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh')::int AS dow,
+          EXTRACT(HOUR FROM (created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh')::int AS hour,
+          COUNT(*)::int AS hits,
+          COUNT(DISTINCT visitor_id)::int AS visitors
+        FROM shared.analytics_hit
+        WHERE created_at >= ${range.from} AND created_at < ${range.to} AND ${segWhere}
+        GROUP BY 1, 2
+      `,
+      this.conversionFunnels(range.from, range.to),
     ]);
 
     const browserCounts = new Map<string, number>();
@@ -453,9 +496,14 @@ export class AnalyticsService {
       series: mergedSeries,
       topPages: topPages.map((row) => ({
         path: row.path,
+        title: row.title || null,
         pageviews: num(row.pageviews),
         visitors: num(row.visitors),
         avgDurationMs: num(row.avg_duration_ms),
+        bounceRate:
+          row.bounce_rate !== null && row.bounce_rate !== undefined
+            ? Math.round(num(row.bounce_rate) * 1000) / 10
+            : null,
       })),
       landings: landings.map((row) => ({ path: row.path, sessions: num(row.sessions) })),
       exits: exits.map((row) => ({ path: row.path, sessions: num(row.sessions) })),
@@ -479,6 +527,78 @@ export class AnalyticsService {
       })),
       browsers,
       operatingSystems,
+      heatmap: heatmapRows.map((row) => ({
+        dow: num(row.dow),
+        hour: num(row.hour),
+        hits: num(row.hits),
+        visitors: num(row.visitors),
+      })),
+      funnels,
+    };
+  }
+
+  private async conversionFunnels(from: Date, to: Date) {
+    const [
+      allVisitorsRows,
+      jobViewerRows,
+      recruiterInterestRows,
+      candidateSignups,
+      applications,
+      recruiterSignups,
+      jobsCreated,
+      paidOrders,
+    ] = await Promise.all([
+      this.prisma.$queryRaw<Array<{ cnt: number }>>`
+        SELECT COUNT(DISTINCT visitor_id)::int AS cnt
+        FROM shared.analytics_hit
+        WHERE created_at >= ${from} AND created_at < ${to}
+      `,
+      this.prisma.$queryRaw<Array<{ cnt: number }>>`
+        SELECT COUNT(DISTINCT visitor_id)::int AS cnt
+        FROM shared.analytics_hit
+        WHERE created_at >= ${from} AND created_at < ${to}
+          AND (path LIKE '/viec-lam%' OR path = '/search' OR (path LIKE '/jobs/%' AND path NOT LIKE '/jobs/manage%' AND path NOT LIKE '/jobs/new%'))
+      `,
+      this.prisma.$queryRaw<Array<{ cnt: number }>>`
+        SELECT COUNT(DISTINCT visitor_id)::int AS cnt
+        FROM shared.analytics_hit
+        WHERE created_at >= ${from} AND created_at < ${to}
+          AND (path LIKE '/recruiter%' OR path LIKE '%pricing%' OR path LIKE '/bang-gia%' OR path = '/register')
+      `,
+      this.prisma.user.count({
+        where: { isDeleted: false, role: 'candidate', createdAt: { gte: from, lt: to } },
+      }),
+      this.prisma.application.count({
+        where: { createdAt: { gte: from, lt: to } },
+      }),
+      this.prisma.user.count({
+        where: {
+          isDeleted: false,
+          role: { in: ['recruiter', 'company_admin', 'hiring_manager'] },
+          createdAt: { gte: from, lt: to },
+        },
+      }),
+      this.prisma.job.count({
+        where: { isDeleted: false, createdAt: { gte: from, lt: to } },
+      }),
+      this.prisma.billingOrder.count({
+        where: { status: 'paid', createdAt: { gte: from, lt: to } },
+      }),
+    ]);
+
+    return {
+      candidate: [
+        { step: 'Vào website', count: num(allVisitorsRows[0]?.cnt) },
+        { step: 'Xem tin việc làm', count: num(jobViewerRows[0]?.cnt) },
+        { step: 'Đăng ký Ứng viên', count: candidateSignups },
+        { step: 'Nộp hồ sơ ứng tuyển', count: applications },
+      ],
+      recruiter: [
+        { step: 'Xem Tuyển dụng / Bảng giá', count: num(recruiterInterestRows[0]?.cnt) },
+        { step: 'Đăng ký NTD', count: recruiterSignups },
+        { step: 'Đăng tin tuyển dụng', count: jobsCreated },
+        { step: 'Đơn hàng thanh toán', count: paidOrders },
+      ],
     };
   }
 
@@ -646,17 +766,32 @@ export class AnalyticsService {
     };
   }
 
-  async sessions(pageRaw?: string, qRaw?: string, segmentRaw?: string) {
+  async sessions(
+    pageRaw?: string,
+    qRaw?: string,
+    segmentRaw?: string,
+    deviceRaw?: string,
+    engagedRaw?: string,
+  ) {
     const page = Math.max(1, Number(pageRaw) || 1);
     const limit = 20;
     const q = (qRaw ?? '').trim().slice(0, 200);
     const segment = normalizeSegment(segmentRaw);
     const segWhere = segmentCondition(segment);
+    const device =
+      deviceRaw === 'desktop' || deviceRaw === 'mobile' || deviceRaw === 'tablet'
+        ? deviceRaw
+        : null;
+    const engagedOnly = engagedRaw === '1' || engagedRaw === 'true';
     const offset = (page - 1) * limit;
     const qFilter = q
-      ? Prisma.sql`AND (path ILIKE ${likePattern(q)} ESCAPE '\\' OR ip = ${q})`
+      ? Prisma.sql`AND (path ILIKE ${likePattern(q)} ESCAPE '\\' OR ip = ${q} OR source ILIKE ${likePattern(q)} ESCAPE '\\')`
       : Prisma.empty;
-    const filter = Prisma.sql`WHERE ${segWhere} ${qFilter}`;
+    const devFilter = device ? Prisma.sql`AND device = ${device}` : Prisma.empty;
+    const filter = Prisma.sql`WHERE ${segWhere} ${qFilter} ${devFilter}`;
+    const having = engagedOnly
+      ? Prisma.sql`HAVING COUNT(*) >= 2 OR COALESCE(SUM(duration_ms), 0) >= 10000`
+      : Prisma.empty;
 
     const [rows, totalRows] = await Promise.all([
       this.prisma.$queryRaw<SessionRow[]>`
@@ -673,6 +808,7 @@ export class AnalyticsService {
         FROM shared.analytics_hit
         ${filter}
         GROUP BY session_id
+        ${having}
         ORDER BY MAX(created_at) DESC
         LIMIT ${limit} OFFSET ${offset}
       `,
@@ -682,6 +818,7 @@ export class AnalyticsService {
           FROM shared.analytics_hit
           ${filter}
           GROUP BY session_id
+          ${having}
         ) s
       `,
     ]);

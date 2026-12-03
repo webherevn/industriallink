@@ -4,23 +4,29 @@ import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
   Activity,
+  Briefcase,
   Calendar,
+  Clock,
+  Download,
   Globe,
   Layers,
   Monitor,
   Smartphone,
   Tablet,
   TrendingUp,
+  Users,
 } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { AdminShell } from '@/components/admin-shell';
-import { Button, Card, Input } from '@/components/ui';
+import { Button, Card, Input, Select } from '@/components/ui';
 import { ApiError } from '@/lib/api';
 import {
   fetchAnalyticsOverview,
   fetchAnalyticsRealtime,
   fetchAnalyticsSession,
   fetchAnalyticsSessions,
+  type AnalyticsFunnelStep,
+  type AnalyticsHeatmapCell,
   type AnalyticsPeriod,
   type AnalyticsRange,
   type AnalyticsSegment,
@@ -483,6 +489,184 @@ function Ga4TrendChart({
   );
 }
 
+const DOW_ORDER: Array<{ dow: number; label: string }> = [
+  { dow: 1, label: 'T2' },
+  { dow: 2, label: 'T3' },
+  { dow: 3, label: 'T4' },
+  { dow: 4, label: 'T5' },
+  { dow: 5, label: 'T6' },
+  { dow: 6, label: 'T7' },
+  { dow: 0, label: 'CN' },
+];
+
+function FunnelCard({
+  title,
+  subtitle,
+  icon,
+  steps,
+  accentClass,
+}: {
+  title: string;
+  subtitle: string;
+  icon: ReactNode;
+  steps: AnalyticsFunnelStep[];
+  accentClass: string;
+}) {
+  const top = Math.max(1, steps[0]?.count ?? 0);
+  return (
+    <Card className="admin-dash-card !p-5">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <p className="flex items-center gap-1.5 text-sm font-semibold text-[#072348]">
+            {icon}
+            {title}
+          </p>
+          <p className="mt-0.5 text-xs text-slate-400">{subtitle}</p>
+        </div>
+        {steps.length >= 2 && (steps[0]?.count ?? 0) > 0 ? (
+          <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-100">
+            Chuyển đổi cuối:{' '}
+            {Math.round(((steps[steps.length - 1]!.count / top) * 1000)) / 10}%
+          </span>
+        ) : null}
+      </div>
+
+      <div className="mt-4 space-y-3">
+        {steps.map((s, idx) => {
+          const prevCount = idx === 0 ? s.count : steps[idx - 1]!.count;
+          const stepRate =
+            idx === 0
+              ? 100
+              : prevCount > 0
+                ? Math.round((s.count / prevCount) * 1000) / 10
+                : 0;
+          const widthPct = s.count > 0 ? Math.max(6, Math.round((s.count / top) * 100)) : 0;
+          return (
+            <div key={s.step}>
+              <div className="flex items-baseline justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#072348]">
+                  <span className="mr-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-100 text-[10px] font-bold text-slate-600">
+                    {idx + 1}
+                  </span>
+                  {s.step}
+                </span>
+                <span className="shrink-0">
+                  <span className="font-bold text-[#072348]">
+                    {s.count.toLocaleString('vi-VN')}
+                  </span>
+                  {idx > 0 ? (
+                    <span className="ml-1.5 text-[11px] font-medium text-slate-400">
+                      ({stepRate}% từ bước {idx})
+                    </span>
+                  ) : null}
+                </span>
+              </div>
+              <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className={clsx('h-full rounded-full transition-all', accentClass)}
+                  style={{ width: `${widthPct}%` }}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
+function HeatmapCard({ cells }: { cells: AnalyticsHeatmapCell[] }) {
+  const map = new Map<string, AnalyticsHeatmapCell>();
+  let maxHits = 0;
+  let peakCell: AnalyticsHeatmapCell | null = null;
+  for (const c of cells) {
+    map.set(`${c.dow}-${c.hour}`, c);
+    if (c.hits > maxHits) {
+      maxHits = c.hits;
+      peakCell = c;
+    }
+  }
+  const peakDowLabel = peakCell
+    ? DOW_ORDER.find((d) => d.dow === peakCell!.dow)?.label ?? ''
+    : '';
+
+  function cellBg(hits: number): string {
+    if (hits <= 0 || maxHits <= 0) return 'bg-slate-100';
+    const ratio = hits / maxHits;
+    if (ratio >= 0.75) return 'bg-[#072348]';
+    if (ratio >= 0.5) return 'bg-[#E8872A]';
+    if (ratio >= 0.25) return 'bg-[#F5B97A]';
+    return 'bg-[#FFEAD4]';
+  }
+
+  return (
+    <Card className="admin-dash-card !p-5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <p className="flex items-center gap-1.5 text-sm font-semibold text-[#072348]">
+            <Clock className="h-4 w-4 text-[#E8872A]" />
+            Heatmap giờ vàng truy cập (7 ngày × 24 giờ · Giờ VN)
+          </p>
+          <p className="mt-0.5 text-xs text-slate-400">
+            Xác định khung giờ ứng viên &amp; NTD hoạt động mạnh nhất để đăng tin, đẩy bài Blog và chạy Ads
+          </p>
+        </div>
+        {peakCell ? (
+          <span className="rounded-full bg-[#FFF8F1] px-3 py-1 text-xs font-semibold text-[#B85D0B] ring-1 ring-[#FFD0A3]">
+            Giờ vàng: {peakDowLabel} · {String(peakCell.hour).padStart(2, '0')}:00 (
+            {peakCell.hits} lượt xem)
+          </span>
+        ) : null}
+      </div>
+
+      <div className="mt-4 overflow-x-auto">
+        <div className="min-w-[680px]">
+          <div className="mb-1.5 grid grid-cols-[32px_repeat(24,minmax(0,1fr))] gap-1 text-center text-[10px] text-slate-400">
+            <span />
+            {Array.from({ length: 24 }, (_, h) => (
+              <span key={h}>{h % 2 === 0 ? `${h}h` : ''}</span>
+            ))}
+          </div>
+          <div className="space-y-1">
+            {DOW_ORDER.map((d) => (
+              <div
+                key={d.dow}
+                className="grid grid-cols-[32px_repeat(24,minmax(0,1fr))] items-center gap-1"
+              >
+                <span className="text-[11px] font-semibold text-slate-500">{d.label}</span>
+                {Array.from({ length: 24 }, (_, h) => {
+                  const found = map.get(`${d.dow}-${h}`);
+                  const hits = found?.hits ?? 0;
+                  const visitors = found?.visitors ?? 0;
+                  return (
+                    <div
+                      key={h}
+                      title={`${d.label} · ${String(h).padStart(2, '0')}:00 — ${hits} lượt xem (${visitors} người)`}
+                      className={clsx(
+                        'h-5 rounded-[4px] transition hover:ring-2 hover:ring-[#072348]/40',
+                        cellBg(hits),
+                      )}
+                    />
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 flex items-center justify-end gap-2 text-[11px] text-slate-400">
+            <span>Ít</span>
+            <span className="h-3 w-3 rounded-sm bg-slate-100" />
+            <span className="h-3 w-3 rounded-sm bg-[#FFEAD4]" />
+            <span className="h-3 w-3 rounded-sm bg-[#F5B97A]" />
+            <span className="h-3 w-3 rounded-sm bg-[#E8872A]" />
+            <span className="h-3 w-3 rounded-sm bg-[#072348]" />
+            <span>Đông nhất</span>
+          </div>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 export function AdminAnalyticsPage() {
   const [range, setRange] = useState<AnalyticsRange>('7d');
   const [segment, setSegment] = useState<AnalyticsSegment>('all');
@@ -491,9 +675,12 @@ export function AdminAnalyticsPage() {
   const [chartMetric, setChartMetric] = useState<ChartMetric>('pageviews');
   const [showCompare, setShowCompare] = useState(true);
   const [techTab, setTechTab] = useState<'device' | 'browser' | 'os'>('device');
+  const [pageTab, setPageTab] = useState<'all' | 'jobs' | 'blog' | 'company'>('all');
 
   const [qInput, setQInput] = useState('');
   const [q, setQ] = useState('');
+  const [sessionDevice, setSessionDevice] = useState('');
+  const [engagedOnly, setEngagedOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [openId, setOpenId] = useState<string | null>(null);
 
@@ -514,8 +701,8 @@ export function AdminAnalyticsPage() {
     refetchInterval: 5_000,
   });
   const sessions = useQuery({
-    queryKey: ['admin-analytics-sessions', page, q, segment],
-    queryFn: () => fetchAnalyticsSessions(page, q, segment),
+    queryKey: ['admin-analytics-sessions', page, q, segment, sessionDevice, engagedOnly],
+    queryFn: () => fetchAnalyticsSessions(page, q, segment, sessionDevice, engagedOnly),
     refetchInterval: 15_000,
   });
   const detail = useQuery({
@@ -540,6 +727,73 @@ export function AdminAnalyticsPage() {
     [liveMinutes],
   );
   const liveDeviceTotal = (realtime.data?.devices ?? []).reduce((s, d) => s + d.visitors, 0);
+
+  const filteredTopPages = useMemo(() => {
+    const all = stats?.topPages ?? [];
+    if (pageTab === 'jobs') {
+      return all.filter(
+        (p) =>
+          p.path.startsWith('/viec-lam') ||
+          p.path === '/search' ||
+          (p.path.startsWith('/jobs/') &&
+            !p.path.startsWith('/jobs/manage') &&
+            !p.path.startsWith('/jobs/new')),
+      );
+    }
+    if (pageTab === 'blog') {
+      return all.filter(
+        (p) =>
+          p.path.startsWith('/blog') ||
+          p.path.startsWith('/danh-muc') ||
+          p.path.startsWith('/tac-gia') ||
+          p.path.startsWith('/trang/'),
+      );
+    }
+    if (pageTab === 'company') {
+      return all.filter((p) => p.path.startsWith('/cong-ty'));
+    }
+    return all;
+  }, [stats?.topPages, pageTab]);
+
+  function exportCsv() {
+    if (!stats) return;
+    const esc = (v: string | number | null | undefined) =>
+      `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines: string[] = [];
+    lines.push(['BÁO CÁO INLINK ANALYTICS', `Kỳ: ${range}`, `Phân khúc: ${segment}`].map(esc).join(','));
+    lines.push('');
+    lines.push(['Chỉ số', 'Kỳ này', 'Kỳ trước'].map(esc).join(','));
+    lines.push(['Người dùng', stats.visitors, stats.previous.visitors].map(esc).join(','));
+    lines.push(['Phiên', stats.sessions, stats.previous.sessions].map(esc).join(','));
+    lines.push(['Lượt xem', stats.pageviews, stats.previous.pageviews].map(esc).join(','));
+    lines.push(['Tỷ lệ tương tác (%)', stats.engagementRate, stats.previous.engagementRate].map(esc).join(','));
+    lines.push(['Tỷ lệ thoát (%)', stats.bounceRate, stats.previous.bounceRate].map(esc).join(','));
+    lines.push(['Thời gian TB (giây)', Math.round(stats.avgSessionMs / 1000), Math.round(stats.previous.avgSessionMs / 1000)].map(esc).join(','));
+    lines.push('');
+    lines.push(['Đường dẫn', 'Tiêu đề', 'Lượt xem', 'Người dùng', 'Thời gian TB (giây)', 'Tỷ lệ thoát (%)'].map(esc).join(','));
+    for (const p of stats.topPages) {
+      lines.push(
+        [
+          p.path,
+          p.title ?? '',
+          p.pageviews,
+          p.visitors,
+          Math.round(p.avgDurationMs / 1000),
+          p.bounceRate ?? '',
+        ]
+          .map(esc)
+          .join(','),
+      );
+    }
+    const csv = `\uFEFF${lines.join('\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `inlink-analytics-${range}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <AdminShell fullWidth>
@@ -625,12 +879,23 @@ export function AdminAnalyticsPage() {
               </button>
             ))}
           </div>
-          {stats ? (
-            <span className="text-[11px] text-slate-400">
-              Kỳ đang xem: {new Date(stats.from).toLocaleDateString('vi-VN')} –{' '}
-              {new Date(new Date(stats.to).getTime() - 1000).toLocaleDateString('vi-VN')}
-            </span>
-          ) : null}
+          <div className="flex items-center gap-3">
+            {stats ? (
+              <span className="text-[11px] text-slate-400">
+                Kỳ đang xem: {new Date(stats.from).toLocaleDateString('vi-VN')} –{' '}
+                {new Date(new Date(stats.to).getTime() - 1000).toLocaleDateString('vi-VN')}
+              </span>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!stats}
+              onClick={exportCsv}
+              className="!h-8 shrink-0 !rounded-xl !px-3 !text-xs hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]"
+            >
+              <Download className="h-3.5 w-3.5" /> Xuất CSV
+            </Button>
+          </div>
         </div>
 
         {denied ? (
@@ -1030,6 +1295,29 @@ export function AdminAnalyticsPage() {
               </Panel>
             </div>
 
+            {/* Conversion Funnels (Connected to Real Recruitment & Billing DB) */}
+            {stats?.funnels ? (
+              <div className="grid gap-4 lg:grid-cols-2">
+                <FunnelCard
+                  title="Phễu chuyển đổi Ứng viên"
+                  subtitle="Nối trực tiếp dữ liệu hành vi web với tài khoản & đơn ứng tuyển thực tế"
+                  icon={<Users className="h-4 w-4 text-[#0B6BCB]" />}
+                  steps={stats.funnels.candidate}
+                  accentClass="bg-[#0B6BCB]"
+                />
+                <FunnelCard
+                  title="Phễu chuyển đổi Nhà tuyển dụng"
+                  subtitle="Từ xem trang Tuyển dụng / Bảng giá đến đăng tin & phát sinh đơn hàng"
+                  icon={<Briefcase className="h-4 w-4 text-[#E8872A]" />}
+                  steps={stats.funnels.recruiter}
+                  accentClass="bg-[#E8872A]"
+                />
+              </div>
+            ) : null}
+
+            {/* 7x24 Peak Hours Heatmap */}
+            <HeatmapCard cells={stats?.heatmap ?? []} />
+
             {/* Landing & Exit Pages */}
             <div className="grid gap-4 lg:grid-cols-2">
               <Panel title="Trang vào (Landing Pages)" subtitle="Trang đầu tiên người dùng truy cập">
@@ -1055,38 +1343,102 @@ export function AdminAnalyticsPage() {
 
             {/* Top Viewed Pages */}
             <Card className="admin-dash-card overflow-x-auto !p-0">
-              <div className="px-5 pt-5">
-                <p className="text-sm font-semibold text-[#072348]">Top trang được xem nhiều nhất</p>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  Lượt xem, người dùng duy nhất và thời gian ở lại trung bình
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-3 px-5 pt-5">
+                <div>
+                  <p className="text-sm font-semibold text-[#072348]">
+                    Top trang &amp; nội dung hiệu quả nhất
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Tiêu đề, lượt xem, người dùng duy nhất, thời gian đọc TB và tỷ lệ thoát theo trang vào
+                  </p>
+                </div>
+                <div className="flex flex-wrap rounded-xl bg-slate-100 p-0.5 text-xs">
+                  {(
+                    [
+                      { id: 'all', label: 'Tất cả' },
+                      { id: 'jobs', label: 'Tin việc làm' },
+                      { id: 'blog', label: 'Blog & SEO' },
+                      { id: 'company', label: 'Công ty' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setPageTab(tab.id)}
+                      className={clsx(
+                        'rounded-lg px-3 py-1 font-semibold transition',
+                        pageTab === tab.id
+                          ? 'bg-white text-[#072348] shadow-sm'
+                          : 'text-slate-500 hover:text-[#072348]',
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              {(stats?.topPages.length ?? 0) === 0 ? (
+              {filteredTopPages.length === 0 ? (
                 <p className="m-5 rounded-[1.15rem] border border-dashed border-[#FFD0A3] bg-[#FFF8F1] px-3 py-8 text-center text-sm text-slate-500">
-                  Chưa có lượt xem trong kỳ này.
+                  Chưa có lượt xem thuộc nhóm này trong kỳ đang chọn.
                 </p>
               ) : (
-                <table className="mt-3 w-full min-w-[640px] text-left text-sm">
+                <table className="mt-3 w-full min-w-[760px] text-left text-sm">
                   <thead>
                     <tr className="border-y border-slate-100 bg-[#f8fafc] text-[11px] uppercase tracking-wide text-slate-400">
-                      <th className="px-5 py-3 font-semibold">Trang</th>
-                      <th className="px-4 py-3 font-semibold">Lượt xem</th>
-                      <th className="px-4 py-3 font-semibold">Người dùng</th>
-                      <th className="px-5 py-3 font-semibold">Thời gian TB</th>
+                      <th className="px-5 py-3 font-semibold">Trang / Tiêu đề</th>
+                      <th className="whitespace-nowrap px-4 py-3 font-semibold">Lượt xem</th>
+                      <th className="whitespace-nowrap px-4 py-3 font-semibold">Người dùng</th>
+                      <th className="whitespace-nowrap px-4 py-3 font-semibold">Thời gian TB</th>
+                      <th className="whitespace-nowrap px-5 py-3 text-right font-semibold">
+                        Tỷ lệ thoát
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {stats?.topPages.map((row) => (
+                    {filteredTopPages.slice(0, 15).map((row) => (
                       <tr key={row.path} className="admin-dash-row">
-                        <td className="px-5 py-3 font-medium text-[#072348]">{row.path}</td>
-                        <td className="px-4 py-3 font-semibold text-slate-700">
+                        <td className="px-5 py-3">
+                          {row.title ? (
+                            <>
+                              <p className="max-w-xl truncate font-semibold text-[#072348]">
+                                {row.title}
+                              </p>
+                              <p className="max-w-xl truncate font-mono text-[11px] text-slate-400">
+                                {row.path}
+                              </p>
+                            </>
+                          ) : (
+                            <p className="max-w-xl truncate font-medium text-[#072348]">
+                              {row.path}
+                            </p>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-700">
                           {row.pageviews.toLocaleString('vi-VN')}
                         </td>
-                        <td className="px-4 py-3 text-slate-600">
+                        <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                           {row.visitors.toLocaleString('vi-VN')}
                         </td>
-                        <td className="px-5 py-3 text-slate-600">
+                        <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                           {row.avgDurationMs > 0 ? formatDuration(row.avgDurationMs) : '—'}
+                        </td>
+                        <td className="whitespace-nowrap px-5 py-3 text-right">
+                          {row.bounceRate !== null ? (
+                            <span
+                              className={clsx(
+                                'rounded-md px-2 py-0.5 text-xs font-semibold',
+                                row.bounceRate <= 40
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : row.bounceRate >= 70
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : 'bg-slate-100 text-slate-600',
+                              )}
+                            >
+                              {row.bounceRate}%
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -1105,7 +1457,7 @@ export function AdminAnalyticsPage() {
                   </p>
                 </div>
                 <form
-                  className="flex flex-wrap gap-2"
+                  className="flex flex-wrap items-center gap-2"
                   onSubmit={(event) => {
                     event.preventDefault();
                     setPage(1);
@@ -1114,11 +1466,39 @@ export function AdminAnalyticsPage() {
                   }}
                 >
                   <Input
-                    className="w-64"
-                    placeholder="Lọc theo đường dẫn hoặc IP"
+                    className="w-56"
+                    placeholder="Lọc đường dẫn, nguồn, IP…"
                     value={qInput}
                     onChange={(event) => setQInput(event.target.value)}
                   />
+                  <div className="w-36">
+                    <Select
+                      value={sessionDevice}
+                      onChange={(e) => {
+                        setSessionDevice(e.target.value);
+                        setPage(1);
+                        setOpenId(null);
+                      }}
+                    >
+                      <option value="">Mọi thiết bị</option>
+                      <option value="desktop">Máy tính</option>
+                      <option value="mobile">Điện thoại</option>
+                      <option value="tablet">Máy tính bảng</option>
+                    </Select>
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={engagedOnly}
+                      onChange={(e) => {
+                        setEngagedOnly(e.target.checked);
+                        setPage(1);
+                        setOpenId(null);
+                      }}
+                      className="h-3.5 w-3.5 rounded border-slate-300 accent-[#072348]"
+                    />
+                    Chỉ phiên tương tác
+                  </label>
                   <Button type="submit" className="!rounded-xl !bg-[#072348] hover:!bg-[#0c3a72]">
                     Lọc
                   </Button>
