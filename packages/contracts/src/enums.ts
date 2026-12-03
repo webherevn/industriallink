@@ -169,6 +169,8 @@ export enum AdminJobAction {
   Close = 'close',
   /** Đưa lại hàng đợi kiểm duyệt (gỡ public). */
   Requeue = 'requeue',
+  /** Xoá mềm tin rác / tin test / vi phạm (gỡ public + ghi audit). */
+  Delete = 'delete',
 }
 
 /** Hình thức làm việc. */

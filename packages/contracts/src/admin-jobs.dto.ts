@@ -8,6 +8,14 @@ export interface AdminJobListItem {
   slug: string | null;
   industry: string | null;
   location: string | null;
+  jobTrack: string | null;
+  salaryMin: number | null;
+  salaryMax: number | null;
+  viewCount: number;
+  applicantCount: number;
+  packageName: string | null;
+  packageType: string | null;
+  packageExpiresAt: string | null;
   companyId: string;
   companyName: string;
   companyTrustScore: number;
@@ -19,6 +27,17 @@ export interface AdminJobListItem {
   publishedAt: string | null;
   moderatedAt: string | null;
   submittedByEmail: string | null;
+}
+
+export interface AdminJobDetailView extends AdminJobListItem {
+  description: string;
+  requirements: string | null;
+  benefits: string | null;
+  experienceBand: string | null;
+  employmentType: string | null;
+  headcount: number | null;
+  deadline: string | null;
+  moderationNote: string | null;
 }
 
 export interface AdminJobCompanyOption {
@@ -49,6 +68,8 @@ export interface AdminJobListQuery {
   status?: JobStatus;
   moderationStatus?: JobModerationStatus;
   companyId?: string;
+  jobTrack?: 'sales' | 'technical';
+  sort?: 'newest' | 'risk_desc' | 'applicants_desc' | 'applicants_asc';
   q?: string;
   page?: number;
   limit?: number;

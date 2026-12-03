@@ -4,6 +4,7 @@ import {
   DomainEvents,
   JobModerationStatus,
   JobStatus,
+  type AdminJobDetailView,
   type AdminJobListItem,
   type AdminJobListPage,
   type AdminJobListQuery,
@@ -29,6 +30,10 @@ const LIST_SELECT = {
   slug: true,
   industry: true,
   location: true,
+  jobTrack: true,
+  salaryMin: true,
+  salaryMax: true,
+  viewCount: true,
   companyId: true,
   status: true,
   moderationStatus: true,
@@ -39,6 +44,20 @@ const LIST_SELECT = {
   moderatedAt: true,
   createdBy: true,
   company: { select: { name: true, trustScore: true } },
+  jobPackage: { select: { packageName: true, packageType: true, expiresAt: true } },
+  _count: { select: { applications: true } },
+} satisfies Prisma.JobSelect;
+
+const DETAIL_SELECT = {
+  ...LIST_SELECT,
+  description: true,
+  requirements: true,
+  benefits: true,
+  experienceBand: true,
+  employmentType: true,
+  headcount: true,
+  deadline: true,
+  moderationNote: true,
 } satisfies Prisma.JobSelect;
 
 @Injectable()
@@ -62,6 +81,9 @@ export class AdminJobsService {
     if (query.status) where.status = query.status;
     if (query.moderationStatus) where.moderationStatus = query.moderationStatus;
     if (query.companyId) where.companyId = query.companyId;
+    if (query.jobTrack === 'sales' || query.jobTrack === 'technical') {
+      where.jobTrack = query.jobTrack;
+    }
     const q = query.q?.trim();
     if (q) {
       where.OR = [
@@ -71,10 +93,19 @@ export class AdminJobsService {
       ];
     }
 
+    const orderBy: Prisma.JobOrderByWithRelationInput[] =
+      query.sort === 'risk_desc'
+        ? [{ aiRiskScore: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }]
+        : query.sort === 'applicants_desc'
+          ? [{ applications: { _count: 'desc' } }, { createdAt: 'desc' }]
+          : query.sort === 'applicants_asc'
+            ? [{ applications: { _count: 'asc' } }, { createdAt: 'desc' }]
+            : [{ createdAt: 'desc' }];
+
     const [rows, total, statusGroups, modGroups, companies] = await Promise.all([
       this.prisma.job.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy,
         skip,
         take: limit,
         select: LIST_SELECT,
@@ -130,6 +161,34 @@ export class AdminJobsService {
     };
   }
 
+  async getDetail(jobId: string): Promise<AdminJobDetailView> {
+    const row = await this.prisma.job.findFirst({
+      where: { id: jobId, isDeleted: false },
+      select: DETAIL_SELECT,
+    });
+    if (!row) throw new NotFoundException('Không tìm thấy tin tuyển dụng');
+    const email = row.createdBy
+      ? (
+          await this.prisma.user.findUnique({
+            where: { id: row.createdBy },
+            select: { email: true },
+          })
+        )?.email ?? null
+      : null;
+    const base = this.toItem(row, new Map(row.createdBy ? [[row.createdBy, email ?? '']] : []));
+    return {
+      ...base,
+      description: row.description,
+      requirements: row.requirements,
+      benefits: row.benefits,
+      experienceBand: row.experienceBand,
+      employmentType: row.employmentType,
+      headcount: row.headcount,
+      deadline: row.deadline ? row.deadline.toISOString() : null,
+      moderationNote: row.moderationNote,
+    };
+  }
+
   async act(
     admin: AuthenticatedUser,
     jobId: string,
@@ -143,11 +202,12 @@ export class AdminJobsService {
     });
     if (!job) throw new NotFoundException('Không tìm thấy tin tuyển dụng');
 
+    const cleanNote = note?.trim() || undefined;
     if (action === AdminJobAction.Hide) {
       if (job.status === JobStatus.Paused) {
         return this.reloadItem(job.id);
       }
-      await this.setStatus(job.id, JobStatus.Paused, admin.id);
+      await this.setStatus(job.id, JobStatus.Paused, admin.id, cleanNote);
       if (job.status === JobStatus.Published) {
         void this.indexing.notifyJob(job, 'URL_DELETED');
       }
@@ -165,12 +225,13 @@ export class AdminJobsService {
           status: JobStatus.Published,
           publishedAt: job.publishedAt ?? new Date(),
           updatedBy: admin.id,
+          ...(cleanNote ? { moderationNote: cleanNote } : {}),
         },
       });
       await this.jobs.applyPublishSideEffects(job.id, correlationId);
     } else if (action === AdminJobAction.Close) {
       if (job.status !== JobStatus.Closed) {
-        await this.setStatus(job.id, JobStatus.Closed, admin.id);
+        await this.setStatus(job.id, JobStatus.Closed, admin.id, cleanNote);
         if (job.status === JobStatus.Published) {
           void this.indexing.notifyJob(job, 'URL_DELETED');
         }
@@ -183,6 +244,7 @@ export class AdminJobsService {
           status: JobStatus.Draft,
           moderationStatus: JobModerationStatus.Pending,
           updatedBy: admin.id,
+          ...(cleanNote ? { moderationNote: cleanNote } : {}),
         },
       });
       await this.jobs.enqueueModeration(job.id, job.tenantId, correlationId);
@@ -195,6 +257,31 @@ export class AdminJobsService {
         }),
       );
       if (wasPublic) void this.indexing.notifyJob(job, 'URL_DELETED');
+    } else if (action === AdminJobAction.Delete) {
+      const wasPublic = job.status === JobStatus.Published;
+      await this.prisma.job.update({
+        where: { id: job.id },
+        data: {
+          isDeleted: true,
+          deletedAt: new Date(),
+          deletedBy: admin.id,
+          status: JobStatus.Closed,
+          updatedBy: admin.id,
+          ...(cleanNote ? { moderationNote: cleanNote } : {}),
+        },
+      });
+      if (wasPublic) void this.indexing.notifyJob(job, 'URL_DELETED');
+      await this.audit.record({
+        tenantId: admin.tenantId,
+        actorId: admin.id,
+        action: `job.admin.${action}`,
+        entityType: 'job',
+        entityId: job.id,
+        after: { action, note: cleanNote ?? null, isDeleted: true },
+        correlationId,
+      });
+      this.logger.log(`SuperAdmin delete job ${job.code}`);
+      return this.toItem(job, new Map());
     } else {
       throw new BadRequestException('Thao tác không hợp lệ');
     }
@@ -205,17 +292,22 @@ export class AdminJobsService {
       action: `job.admin.${action}`,
       entityType: 'job',
       entityId: job.id,
-      after: { action, note: note ?? null },
+      after: { action, note: cleanNote ?? null },
       correlationId,
     });
     this.logger.log(`SuperAdmin ${action} job ${job.code}`);
     return this.reloadItem(job.id);
   }
 
-  private async setStatus(jobId: string, status: JobStatus, adminId: string): Promise<void> {
+  private async setStatus(
+    jobId: string,
+    status: JobStatus,
+    adminId: string,
+    note?: string,
+  ): Promise<void> {
     await this.prisma.job.update({
       where: { id: jobId },
-      data: { status, updatedBy: adminId },
+      data: { status, updatedBy: adminId, ...(note ? { moderationNote: note } : {}) },
     });
   }
 
@@ -247,6 +339,14 @@ export class AdminJobsService {
       slug: row.slug,
       industry: row.industry,
       location: row.location,
+      jobTrack: row.jobTrack,
+      salaryMin: row.salaryMin,
+      salaryMax: row.salaryMax,
+      viewCount: row.viewCount,
+      applicantCount: row._count?.applications ?? 0,
+      packageName: row.jobPackage?.packageName ?? null,
+      packageType: row.jobPackage?.packageType ?? null,
+      packageExpiresAt: row.jobPackage?.expiresAt ? row.jobPackage.expiresAt.toISOString() : null,
       companyId: row.companyId,
       companyName: row.company?.name ?? '',
       companyTrustScore: row.company?.trustScore ?? 0,

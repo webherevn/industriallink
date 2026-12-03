@@ -23,6 +23,8 @@ export class AdminJobsController {
   @ApiQuery({ name: 'status', required: false, enum: JobStatus })
   @ApiQuery({ name: 'moderationStatus', required: false, enum: JobModerationStatus })
   @ApiQuery({ name: 'companyId', required: false })
+  @ApiQuery({ name: 'jobTrack', required: false, enum: ['sales', 'technical'] })
+  @ApiQuery({ name: 'sort', required: false, enum: ['newest', 'risk_desc', 'applicants_desc', 'applicants_asc'] })
   @ApiQuery({ name: 'q', required: false })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'limit', required: false })
@@ -30,6 +32,8 @@ export class AdminJobsController {
     @Query('status') status?: JobStatus,
     @Query('moderationStatus') moderationStatus?: JobModerationStatus,
     @Query('companyId') companyId?: string,
+    @Query('jobTrack') jobTrack?: 'sales' | 'technical',
+    @Query('sort') sort?: 'newest' | 'risk_desc' | 'applicants_desc' | 'applicants_asc',
     @Query('q') q?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
@@ -40,14 +44,22 @@ export class AdminJobsController {
       status,
       moderationStatus,
       companyId: companyId || undefined,
+      jobTrack: jobTrack === 'sales' || jobTrack === 'technical' ? jobTrack : undefined,
+      sort,
       q: q || undefined,
       page: parsedPage !== undefined && Number.isFinite(parsedPage) && parsedPage > 0 ? Math.floor(parsedPage) : undefined,
       limit: parsedLimit !== undefined && Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.floor(parsedLimit) : undefined,
     });
   }
 
+  @Get(':id')
+  @ApiOperation({ summary: 'Xem nhanh chi tiết tin tuyển dụng (SuperAdmin)' })
+  detail(@Param('id') id: string) {
+    return this.adminJobs.getDetail(id);
+  }
+
   @Post(':id/action')
-  @ApiOperation({ summary: 'Ẩn / hiện / đóng / đẩy lại hàng đợi kiểm duyệt' })
+  @ApiOperation({ summary: 'Ẩn / hiện / đóng / đẩy lại hàng đợi kiểm duyệt / xoá mềm' })
   act(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
