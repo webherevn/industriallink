@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@industriallink/contracts';
 import { CurrentUser } from '../../shared/security/current-user.decorator';
@@ -9,6 +9,7 @@ import type { AuthenticatedUser } from '../../shared/security/security.types';
 import { AdminUsersService } from './admin-users.service';
 import {
   AdminCreateUserDto,
+  AdminDeleteUserDto,
   AdminSystemResetDto,
   AdminUpdateUserDto,
 } from './dto/admin-user.dto';
@@ -48,13 +49,29 @@ export class AdminUsersController {
     return this.users.createUser(user, dto);
   }
 
+  @Get(':id')
+  @ApiOperation({ summary: 'Chi tiết hồ sơ tài khoản (Superadmin)' })
+  detail(@Param('id') id: string) {
+    return this.users.getUserDetail(id);
+  }
+
   @Patch(':id')
-  @ApiOperation({ summary: 'Sửa quyền / trạng thái / mật khẩu' })
+  @ApiOperation({ summary: 'Sửa thông tin / quyền / trạng thái / mật khẩu' })
   update(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
     @Body() dto: AdminUpdateUserDto,
   ) {
     return this.users.updateUser(user, id, dto);
+  }
+
+  @Delete(':id')
+  @ApiOperation({ summary: 'Xoá mềm tài khoản rác / test (Superadmin)' })
+  remove(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto?: AdminDeleteUserDto,
+  ) {
+    return this.users.deleteUser(user, id, dto?.note);
   }
 }

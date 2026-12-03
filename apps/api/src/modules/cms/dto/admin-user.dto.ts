@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { UserRole, UserStatus } from '@industriallink/contracts';
-import { IsBoolean, IsEmail, IsEnum, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsBoolean, IsEmail, IsEnum, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class AdminCreateUserDto {
   @ApiProperty({ example: 'editor@inlink.vn' })
@@ -27,7 +27,13 @@ export class AdminUpdateUserDto {
   @IsOptional()
   @IsString()
   @MinLength(2)
+  @MaxLength(120)
   displayName?: string;
+
+  @ApiPropertyOptional({ example: 'user@inlink.vn' })
+  @IsOptional()
+  @IsEmail()
+  email?: string;
 
   @ApiPropertyOptional({ enum: UserRole })
   @IsOptional()
@@ -49,6 +55,20 @@ export class AdminUpdateUserDto {
   @IsOptional()
   @IsString()
   department?: string;
+
+  @ApiPropertyOptional({ description: 'Lý do / ghi chú nội bộ lưu vào Audit Log' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+export class AdminDeleteUserDto {
+  @ApiPropertyOptional({ description: 'Lý do xoá tài khoản (lưu vào Audit Log)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
 }
 
 export class AdminSystemResetDto {

@@ -10,8 +10,34 @@ export interface AdminUserView {
   status: UserStatus | string;
   isVerified: boolean;
   mfaEnabled: boolean;
+  lastLoginAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AdminUserDetailView extends AdminUserView {
+  lastLoginIp: string | null;
+  activeSessions: number;
+  mfaMethod: string | null;
+  phone: string | null;
+  company: {
+    id: string;
+    code: string;
+    name: string;
+    roleInCompany: string;
+    status: string;
+    trustScore: number;
+    jobCount: number;
+    creditBalance: number;
+  } | null;
+  candidate: {
+    id: string;
+    code: string;
+    profileCompletion: number;
+    currentPosition: string | null;
+    currentCity: string | null;
+    applicationCount: number;
+  } | null;
 }
 
 export interface AdminCreateUserRequest {
@@ -23,11 +49,14 @@ export interface AdminCreateUserRequest {
 
 export interface AdminUpdateUserRequest {
   displayName?: string;
+  email?: string;
   role?: UserRole;
   status?: UserStatus;
   password?: string;
   /** Phòng ban trên bảng nhân sự. Bỏ trống thì xóa. */
   department?: string | null;
+  /** Ghi chú / lý do nội bộ lưu vào Audit Log. */
+  note?: string;
 }
 
 export interface AdminSystemResetPreviewView {

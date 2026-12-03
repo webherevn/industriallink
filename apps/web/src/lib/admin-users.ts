@@ -4,12 +4,17 @@ import type {
   AdminSystemResetRequest,
   AdminSystemResetResultView,
   AdminUpdateUserRequest,
+  AdminUserDetailView,
   AdminUserView,
 } from '@industriallink/contracts';
 import { apiRequest, asArray } from './api';
 
 export async function listAdminUsers(): Promise<AdminUserView[]> {
   return asArray(await apiRequest('/admin/users'));
+}
+
+export async function fetchAdminUserDetail(id: string): Promise<AdminUserDetailView> {
+  return apiRequest(`/admin/users/${id}`);
 }
 
 export async function createAdminUser(body: AdminCreateUserRequest): Promise<AdminUserView> {
@@ -21,6 +26,13 @@ export async function updateAdminUser(
   body: AdminUpdateUserRequest,
 ): Promise<AdminUserView> {
   return apiRequest(`/admin/users/${id}`, { method: 'PATCH', body });
+}
+
+export async function deleteAdminUser(id: string, note?: string): Promise<{ ok: true }> {
+  return apiRequest(`/admin/users/${id}`, {
+    method: 'DELETE',
+    body: note?.trim() ? { note: note.trim() } : {},
+  });
 }
 
 export async function fetchSystemResetPreview(): Promise<AdminSystemResetPreviewView> {

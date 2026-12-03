@@ -13,6 +13,7 @@ import {
   type AdminSystemResetRequest,
   type AdminSystemResetResultView,
   type AdminUpdateUserRequest,
+  type AdminUserDetailView,
   type AdminUserView,
   type CreateCrmStaffAccountRequest,
   type CrmStaffAccountView,
@@ -51,7 +52,124 @@ export class AdminUsersService {
       orderBy: [{ createdAt: 'desc' }],
       take: 500,
     });
-    return rows.map((u) => this.map(u));
+    const userIds = rows.map((u) => u.id);
+    const loginGroups = userIds.length
+      ? await this.prisma.refreshToken.groupBy({
+          by: ['userId'],
+          where: { userId: { in: userIds } },
+          _max: { createdAt: true },
+        })
+      : [];
+    const lastLoginMap = new Map<string, string | null>(
+      loginGroups.map((g) => [g.userId, g._max.createdAt ? g._max.createdAt.toISOString() : null]),
+    );
+    return rows.map((u) => this.map(u, lastLoginMap.get(u.id) ?? null));
+  }
+
+  async getUserDetail(id: string): Promise<AdminUserDetailView> {
+    const u = await this.prisma.user.findFirst({
+      where: { id, isDeleted: false },
+      include: {
+        companyMemberships: {
+          orderBy: { createdAt: 'asc' },
+          take: 1,
+          include: {
+            company: {
+              select: {
+                id: true,
+                code: true,
+                name: true,
+                status: true,
+                trustScore: true,
+                profile: true,
+              },
+            },
+          },
+        },
+        candidate: {
+          select: {
+            id: true,
+            code: true,
+            profileCompletion: true,
+            profile: {
+              select: {
+                phone: true,
+                currentPosition: true,
+                currentCity: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!u) throw new NotFoundException('Không tìm thấy người dùng');
+
+    const now = new Date();
+    const [latestToken, activeSessions] = await Promise.all([
+      this.prisma.refreshToken.findFirst({
+        where: { userId: u.id },
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true, createdByIp: true },
+      }),
+      this.prisma.refreshToken.count({
+        where: { userId: u.id, revokedAt: null, expiresAt: { gt: now } },
+      }),
+    ]);
+
+    const membership = u.companyMemberships[0] ?? null;
+    let company: AdminUserDetailView['company'] = null;
+    let companyPhone: string | null = null;
+    if (membership?.company) {
+      const c = membership.company;
+      const [jobCount, creditAccount] = await Promise.all([
+        this.prisma.job.count({ where: { companyId: c.id, isDeleted: false } }),
+        this.prisma.billingCreditAccount.findUnique({
+          where: { companyId: c.id },
+          select: { balance: true },
+        }),
+      ]);
+      const prof = c.profile && typeof c.profile === 'object' ? (c.profile as Record<string, unknown>) : null;
+      if (prof && typeof prof.contactPhone === 'string' && prof.contactPhone.trim()) {
+        companyPhone = prof.contactPhone.trim();
+      } else if (prof && typeof prof.phone === 'string' && prof.phone.trim()) {
+        companyPhone = prof.phone.trim();
+      }
+      company = {
+        id: c.id,
+        code: c.code,
+        name: c.name,
+        roleInCompany: membership.roleInCompany,
+        status: c.status,
+        trustScore: c.trustScore,
+        jobCount,
+        creditBalance: creditAccount?.balance ?? 0,
+      };
+    }
+
+    let candidate: AdminUserDetailView['candidate'] = null;
+    if (u.candidate) {
+      const applicationCount = await this.prisma.application.count({
+        where: { candidateId: u.candidate.id },
+      });
+      candidate = {
+        id: u.candidate.id,
+        code: u.candidate.code,
+        profileCompletion: u.candidate.profileCompletion,
+        currentPosition: u.candidate.profile?.currentPosition ?? null,
+        currentCity: u.candidate.profile?.currentCity ?? null,
+        applicationCount,
+      };
+    }
+
+    return {
+      ...this.map(u, latestToken ? latestToken.createdAt.toISOString() : null),
+      lastLoginIp: latestToken?.createdByIp ?? null,
+      activeSessions,
+      mfaMethod: u.mfaMethod ?? null,
+      phone: u.candidate?.profile?.phone ?? companyPhone ?? null,
+      company,
+      candidate,
+    };
   }
 
   async createUser(
@@ -146,17 +264,44 @@ export class AdminUsersService {
     if (id === actor.id && input.role && input.role !== UserRole.SuperAdmin) {
       throw new BadRequestException('Không thể tự hạ quyền Superadmin của chính mình');
     }
+    if (id === actor.id && (input.status === UserStatus.Locked || input.status === UserStatus.Deleted)) {
+      throw new BadRequestException('Không thể tự khoá hoặc xoá tài khoản của chính mình');
+    }
 
     const data: Record<string, unknown> = {
       updatedBy: actor.id,
       version: { increment: 1 },
     };
-    if (input.displayName !== undefined) data.displayName = input.displayName.trim();
+    if (input.displayName !== undefined) {
+      const cleanName = input.displayName.trim();
+      if (cleanName.length < 2) {
+        throw new BadRequestException('Tên hiển thị tối thiểu 2 ký tự');
+      }
+      data.displayName = cleanName;
+    }
+    if (input.email !== undefined) {
+      const cleanEmail = input.email.trim().toLowerCase();
+      if (!cleanEmail) {
+        throw new BadRequestException('Email không hợp lệ');
+      }
+      if (cleanEmail !== existing.email) {
+        const dup = await this.prisma.user.findFirst({
+          where: { email: cleanEmail, id: { not: id } },
+          select: { id: true },
+        });
+        if (dup) {
+          throw new ConflictException('Email đã được sử dụng bởi tài khoản khác');
+        }
+        data.email = cleanEmail;
+      }
+    }
     if (input.role !== undefined) data.role = input.role;
     if (input.status !== undefined) {
       data.status = input.status;
       if (input.status === UserStatus.Deleted) {
         data.isDeleted = true;
+        data.deletedAt = new Date();
+        data.deletedBy = actor.id;
       }
     }
     if (input.department !== undefined) data.department = input.department?.trim().slice(0, 80) || null;
@@ -178,7 +323,98 @@ export class AdminUsersService {
         data: { revokedAt: new Date() },
       });
     }
+
+    await this.prisma.auditLog.create({
+      data: {
+        tenantId: actor.tenantId || DEFAULT_TENANT_ID,
+        actorId: actor.id,
+        action: 'user.admin.update',
+        entityType: 'user',
+        entityId: id,
+        before: {
+          displayName: existing.displayName,
+          email: existing.email,
+          role: existing.role,
+          status: existing.status,
+          department: existing.department,
+        },
+        after: {
+          displayName: row.displayName,
+          email: row.email,
+          role: row.role,
+          status: row.status,
+          department: row.department,
+          passwordChanged: Boolean(input.password),
+          note: input.note?.trim() || null,
+        },
+      },
+    });
     return this.map(row);
+  }
+
+  async deleteUser(
+    actor: AuthenticatedUser,
+    id: string,
+    note?: string,
+  ): Promise<{ ok: true }> {
+    const existing = await this.prisma.user.findFirst({
+      where: { id, isDeleted: false },
+    });
+    if (!existing) throw new NotFoundException('Không tìm thấy người dùng');
+
+    if (id === actor.id) {
+      throw new BadRequestException('Không thể tự xoá tài khoản của chính mình');
+    }
+    if (existing.role === UserRole.SuperAdmin) {
+      const otherAdmins = await this.prisma.user.count({
+        where: {
+          isDeleted: false,
+          role: UserRole.SuperAdmin,
+          status: UserStatus.Active,
+          id: { not: id },
+        },
+      });
+      if (otherAdmins === 0) {
+        throw new BadRequestException('Không thể xoá Superadmin cuối cùng');
+      }
+    }
+
+    await this.prisma.user.update({
+      where: { id },
+      data: {
+        isDeleted: true,
+        deletedAt: new Date(),
+        deletedBy: actor.id,
+        status: UserStatus.Deleted,
+        updatedBy: actor.id,
+        version: { increment: 1 },
+      },
+    });
+    await this.prisma.refreshToken.updateMany({
+      where: { userId: id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    await this.prisma.auditLog.create({
+      data: {
+        tenantId: actor.tenantId || DEFAULT_TENANT_ID,
+        actorId: actor.id,
+        action: 'user.admin.delete',
+        entityType: 'user',
+        entityId: id,
+        before: {
+          code: existing.code,
+          email: existing.email,
+          displayName: existing.displayName,
+          role: existing.role,
+          status: existing.status,
+        },
+        after: {
+          isDeleted: true,
+          note: note?.trim() || null,
+        },
+      },
+    });
+    return { ok: true };
   }
 
   async previewSystemReset(actor: AuthenticatedUser): Promise<AdminSystemResetPreviewView> {
@@ -553,7 +789,7 @@ export class AdminUsersService {
     return this.asStaff(this.map(row));
   }
 
-  private map(u: User): AdminUserView {
+  private map(u: User, lastLoginAt?: string | null): AdminUserView {
     return {
       id: u.id,
       code: u.code,
@@ -564,6 +800,7 @@ export class AdminUsersService {
       status: u.status,
       isVerified: u.isVerified,
       mfaEnabled: u.mfaEnabled,
+      ...(lastLoginAt !== undefined ? { lastLoginAt } : {}),
       createdAt: u.createdAt.toISOString(),
       updatedAt: u.updatedAt.toISOString(),
     };
