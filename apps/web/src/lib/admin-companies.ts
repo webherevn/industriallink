@@ -1,4 +1,6 @@
 import type {
+  AdminBulkCompanyActionRequest,
+  AdminBulkCompanyActionResult,
   AdminCompanyDetail,
   AdminCompanyListPage,
   AdminCompanyListQuery,
@@ -56,6 +58,15 @@ export async function deleteAdminCompany(id: string, note?: string): Promise<{ o
   return apiRequest<{ ok: true }>(`/admin/companies/${id}`, {
     method: 'DELETE',
     body: note?.trim() ? { note: note.trim() } : {},
+  });
+}
+
+export async function bulkActAdminCompanies(
+  body: AdminBulkCompanyActionRequest,
+): Promise<AdminBulkCompanyActionResult> {
+  return apiRequest<AdminBulkCompanyActionResult>('/admin/companies/bulk-action', {
+    method: 'POST',
+    body,
   });
 }
 

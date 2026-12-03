@@ -8,6 +8,7 @@ import {
   Building2,
   CheckCircle2,
   Coins,
+  Download,
   ExternalLink,
   Eye,
   Package,
@@ -24,6 +25,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   CompanyStatus,
   JobStatus,
+  type AdminBulkCompanyAction,
   type AdminCompanyDetail,
   type AdminCompanyListItem,
   type AdminCompanyListQuery,
@@ -31,6 +33,7 @@ import {
 import { AdminShell } from '@/components/admin-shell';
 import { Button, Card, Input, Select } from '@/components/ui';
 import {
+  adjustAdminCredit,
   assignAdminCompanyPlan,
   assignAdminCompanySourcingPlan,
   fetchAdminCompanyPlan,
@@ -40,6 +43,7 @@ import {
 } from '@/lib/admin-billing';
 import { ApiError } from '@/lib/api';
 import {
+  bulkActAdminCompanies,
   deleteAdminCompany,
   fetchAdminCompanies,
   fetchAdminCompany,
@@ -111,6 +115,15 @@ type PendingCompanyAction =
       description: string;
       confirmLabel: string;
       tone: 'danger';
+    }
+  | {
+      kind: 'bulk';
+      action: AdminBulkCompanyAction;
+      companyIds: string[];
+      title: string;
+      description: string;
+      confirmLabel: string;
+      tone: 'navy' | 'danger';
     };
 
 export function AdminCompaniesPage() {
@@ -129,10 +142,11 @@ export function AdminCompaniesPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [picking, setPicking] = useState<AdminCompanyListItem | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  // Quick Detail & Quick Edit Drawer
+  // Quick Detail, Quick Edit & Credit Adjust Drawer
   const [detailId, setDetailId] = useState<string | null>(null);
-  const [drawerTab, setDrawerTab] = useState<'overview' | 'edit'>('overview');
+  const [drawerTab, setDrawerTab] = useState<'overview' | 'edit' | 'credit'>('overview');
   const [editDraft, setEditDraft] = useState<{
     name: string;
     taxCode: string;
@@ -144,7 +158,11 @@ export function AdminCompaniesPage() {
     trustedEmployer: boolean;
     note: string;
   } | null>(null);
+  const [creditMode, setCreditMode] = useState<'add' | 'deduct'>('add');
+  const [creditAmount, setCreditAmount] = useState('10');
+  const [creditReason, setCreditReason] = useState('');
   const [drawerError, setDrawerError] = useState<string | null>(null);
+  const [drawerNotice, setDrawerNotice] = useState<string | null>(null);
 
   // Confirm Modal with Audit Note
   const [pendingAction, setPendingAction] = useState<PendingCompanyAction | null>(null);
@@ -175,8 +193,9 @@ export function AdminCompaniesPage() {
     enabled: Boolean(detailId),
   });
 
-  function openDetail(id: string, tab: 'overview' | 'edit' = 'overview') {
+  function openDetail(id: string, tab: 'overview' | 'edit' | 'credit' = 'overview') {
     setDrawerError(null);
+    setDrawerNotice(null);
     setDetailId(id);
     setDrawerTab(tab);
     setEditDraft(null);
@@ -239,6 +258,7 @@ export function AdminCompaniesPage() {
       setModalError(null);
       setPendingAction(null);
       setActionNote('');
+      setSelectedIds((prev) => prev.filter((id) => id !== vars.id));
       if (detailId === vars.id) setDetailId(null);
       setNotice('Đã xoá mềm công ty, đóng các tin đang đăng và ghi Audit Log.');
       await qc.invalidateQueries({ queryKey: ['admin-companies'] });
@@ -250,9 +270,166 @@ export function AdminCompaniesPage() {
     },
   });
 
+  const creditMutation = useMutation({
+    mutationFn: (vars: { companyId: string; creditDelta: number; reason: string }) =>
+      adjustAdminCredit(vars),
+    onSuccess: async (res, vars) => {
+      setDrawerError(null);
+      setError(null);
+      setCreditReason('');
+      const msg = res.message || 'Đã điều chỉnh số dư Credit cho công ty.';
+      setDrawerNotice(msg);
+      setNotice(msg);
+      await qc.invalidateQueries({ queryKey: ['admin-companies'] });
+      if (detailId === vars.companyId) {
+        await qc.invalidateQueries({ queryKey: ['admin-company', detailId] });
+      }
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : 'Không điều chỉnh được Credit';
+      setDrawerError(msg);
+    },
+  });
+
+  const bulkMutation = useMutation({
+    mutationFn: (vars: { companyIds: string[]; action: AdminBulkCompanyAction; note?: string }) =>
+      bulkActAdminCompanies(vars),
+    onSuccess: async (res, vars) => {
+      setError(null);
+      setModalError(null);
+      setPendingAction(null);
+      setActionNote('');
+      setSelectedIds([]);
+      if (vars.action === 'delete' && detailId && vars.companyIds.includes(detailId)) {
+        setDetailId(null);
+      }
+      setNotice(
+        `Đã xử lý hàng loạt ${res.succeeded}/${res.total} công ty${res.failed > 0 ? ` (${res.failed} lỗi)` : ''}.`,
+      );
+      await qc.invalidateQueries({ queryKey: ['admin-companies'] });
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : 'Thao tác hàng loạt thất bại';
+      setModalError(msg);
+      setError(msg);
+    },
+  });
+
   const counts = data?.counts;
   const items = data?.items ?? [];
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
+  const visibleIds = items.map((i) => i.id);
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+
+  function toggleRow(id: string) {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  function toggleAllVisible() {
+    if (allVisibleSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => [...new Set([...prev, ...visibleIds])]);
+    }
+  }
+
+  function exportCsv() {
+    if (items.length === 0) return;
+    const esc = (v: string | number | null | undefined) => {
+      const s = String(v ?? '').replace(/"/g, '""');
+      return `"${s}"`;
+    };
+    const header = [
+      'Mã công ty',
+      'Tên công ty',
+      'Mã số thuế',
+      'Ngành nghề',
+      'Trust',
+      'Trạng thái',
+      'Verified',
+      'Trusted',
+      'Thành viên',
+      'Tin đang đăng',
+      'Tổng tin',
+      'Số dư Credit',
+      'Gói Tin đăng',
+      'Gói Săn',
+      'CTV giới thiệu',
+      'Ngày đăng ký',
+    ];
+    const rows = items.map((it) =>
+      [
+        it.code,
+        it.name,
+        it.taxCode ?? '',
+        it.industry ?? '',
+        it.trustScore,
+        STATUS_LABEL[it.status],
+        it.verified ? 'Có' : 'Không',
+        it.trustedEmployer ? 'Có' : 'Không',
+        it.memberCount,
+        it.publishedJobCount,
+        it.jobCount,
+        it.creditBalance ?? 0,
+        it.platformPlanName ?? 'Chưa gán',
+        it.sourcingPlanName ?? 'Chưa gán',
+        it.referredByCtvName || it.referredByCtvCode || '',
+        formatDateShort(it.createdAt),
+      ]
+        .map(esc)
+        .join(','),
+    );
+    const csv = `\uFEFF${[header.map(esc).join(','), ...rows].join('\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `inlink-companies-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function requestBulkAction(action: AdminBulkCompanyAction) {
+    if (selectedIds.length === 0) return;
+    setModalError(null);
+    setActionNote('');
+    const meta: Record<
+      AdminBulkCompanyAction,
+      { title: string; description: string; confirmLabel: string; tone: 'navy' | 'danger' }
+    > = {
+      suspend: {
+        title: `Treo hàng loạt (${selectedIds.length} công ty)`,
+        description: 'Mọi tin đang đăng của các công ty được chọn sẽ bị tạm ẩn.',
+        confirmLabel: 'Treo hàng loạt',
+        tone: 'navy',
+      },
+      activate: {
+        title: `Kích hoạt lại (${selectedIds.length} công ty)`,
+        description: 'Các công ty được chọn sẽ chuyển về trạng thái Hoạt động.',
+        confirmLabel: 'Kích hoạt lại',
+        tone: 'navy',
+      },
+      ban: {
+        title: `Cấm hàng loạt (${selectedIds.length} công ty)`,
+        description: 'Mọi tin đang đăng của các công ty được chọn sẽ bị đóng ngay lập tức.',
+        confirmLabel: 'Cấm hàng loạt',
+        tone: 'danger',
+      },
+      delete: {
+        title: `Xoá mềm hàng loạt (${selectedIds.length} công ty)`,
+        description:
+          'Các công ty được chọn sẽ bị xoá mềm (Soft Delete), đóng mọi tin đang đăng và ghi Audit Log.',
+        confirmLabel: 'Xoá hàng loạt',
+        tone: 'danger',
+      },
+    };
+    setPendingAction({
+      kind: 'bulk',
+      action,
+      companyIds: [...selectedIds],
+      ...meta[action],
+    });
+  }
   const pendingId = patchMutation.isPending
     ? patchMutation.variables?.id
     : deleteMutation.isPending
@@ -418,14 +595,69 @@ export function AdminCompaniesPage() {
             <option value="jobs_desc">Nhiều tin nhất</option>
           </Select>
         </div>
-        <Button
-          type="submit"
-          variant="outline"
-          className="shrink-0 !rounded-xl px-4 hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]"
-        >
-          Lọc
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            type="submit"
+            variant="outline"
+            className="shrink-0 !rounded-xl px-4 hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]"
+          >
+            Lọc
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={items.length === 0}
+            onClick={exportCsv}
+            title="Xuất danh sách đang hiển thị ra file CSV (Excel)"
+            className="shrink-0 !rounded-xl px-3.5 hover:!border-[#FFD0A3] hover:!bg-[#FFF8F1]"
+          >
+            <Download className="h-4 w-4" /> Xuất CSV
+          </Button>
+        </div>
       </form>
+
+      {selectedIds.length > 0 ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#072348] px-4 py-3 text-sm text-white shadow-sm">
+          <span className="font-semibold">Đã chọn {selectedIds.length} công ty</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => requestBulkAction('suspend')}
+              className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20"
+            >
+              <PauseCircle className="h-3.5 w-3.5" /> Treo hàng loạt
+            </button>
+            <button
+              type="button"
+              onClick={() => requestBulkAction('activate')}
+              className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" /> Kích hoạt
+            </button>
+            <button
+              type="button"
+              onClick={() => requestBulkAction('ban')}
+              className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20"
+            >
+              <Ban className="h-3.5 w-3.5" /> Cấm hàng loạt
+            </button>
+            <button
+              type="button"
+              onClick={() => requestBulkAction('delete')}
+              className="inline-flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Xoá hàng loạt
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="ml-1 text-xs font-semibold text-white/75 hover:text-white"
+            >
+              Bỏ chọn
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {notice ? (
         <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800">
@@ -461,7 +693,16 @@ export function AdminCompaniesPage() {
           <table className="min-w-full divide-y divide-slate-100 text-left text-sm">
             <thead className="bg-[#f8fafc] text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <th className="min-w-[280px] whitespace-nowrap px-4 py-3">Công ty</th>
+                <th className="w-10 px-3 py-3">
+                  <input
+                    type="checkbox"
+                    aria-label="Chọn tất cả công ty trên trang"
+                    checked={allVisibleSelected}
+                    onChange={toggleAllVisible}
+                    className="h-4 w-4 rounded border-slate-300 accent-[#072348]"
+                  />
+                </th>
+                <th className="min-w-[270px] whitespace-nowrap px-3 py-3">Công ty</th>
                 <th className="whitespace-nowrap px-3 py-3 text-center">Trust &amp; Huy hiệu</th>
                 <th className="whitespace-nowrap px-3 py-3">Trạng thái</th>
                 <th className="whitespace-nowrap px-3 py-3">TV / Tin / Credit</th>
@@ -480,7 +721,16 @@ export function AdminCompaniesPage() {
                 const sourcingExpiry = daysLeftBadge(item.sourcingPlanEndsAt);
                 return (
                   <tr key={item.id} className="admin-dash-row align-top">
-                    <td className="px-4 py-3.5">
+                    <td className="px-3 py-3.5">
+                      <input
+                        type="checkbox"
+                        aria-label={`Chọn ${item.name}`}
+                        checked={selectedIds.includes(item.id)}
+                        onChange={() => toggleRow(item.id)}
+                        className="mt-1 h-4 w-4 rounded border-slate-300 accent-[#072348]"
+                      />
+                    </td>
+                    <td className="px-3 py-3.5">
                       <div className="flex items-start gap-1.5">
                         <button
                           type="button"
@@ -635,6 +885,15 @@ export function AdminCompaniesPage() {
                           >
                             <Package className="h-3.5 w-3.5" />
                           </button>
+                          <button
+                            type="button"
+                            title="Cộng / trừ Credit nhanh"
+                            aria-label="Cộng / trừ Credit nhanh"
+                            onClick={() => openDetail(item.id, 'credit')}
+                            className="inline-flex h-8 w-8 items-center justify-center text-amber-600 transition hover:bg-amber-50 hover:text-amber-800"
+                          >
+                            <Coins className="h-3.5 w-3.5" />
+                          </button>
                           {item.status !== CompanyStatus.Active ? (
                             <button
                               type="button"
@@ -783,7 +1042,28 @@ export function AdminCompaniesPage() {
                     >
                       <Pencil className="h-3.5 w-3.5" /> Sửa nhanh thông tin
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrawerError(null);
+                        setDrawerTab('credit');
+                      }}
+                      className={clsx(
+                        'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition',
+                        drawerTab === 'credit'
+                          ? 'bg-[#E8872A] text-white'
+                          : 'bg-[#FFF8F1] text-[#B85D0B] ring-1 ring-[#FFD0A3] hover:bg-[#FFEAD4]',
+                      )}
+                    >
+                      <Coins className="h-3.5 w-3.5" /> Cộng / Trừ Credit
+                    </button>
                   </div>
+
+                  {drawerNotice ? (
+                    <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+                      {drawerNotice}
+                    </p>
+                  ) : null}
 
                   {drawerError ? (
                     <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
@@ -791,7 +1071,114 @@ export function AdminCompaniesPage() {
                     </p>
                   ) : null}
 
-                  {drawerTab === 'edit' && editDraft ? (
+                  {drawerTab === 'credit' ? (
+                    <form
+                      className="space-y-4 rounded-2xl border border-[#FFD0A3] bg-[#FFF8F1]/60 p-4"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const amount = Math.floor(Number(creditAmount));
+                        if (!Number.isFinite(amount) || amount <= 0) {
+                          setDrawerError('Số Credit phải lớn hơn 0');
+                          return;
+                        }
+                        if (!creditReason.trim()) {
+                          setDrawerError('Vui lòng nhập lý do điều chỉnh Credit');
+                          return;
+                        }
+                        const delta = creditMode === 'add' ? amount : -amount;
+                        creditMutation.mutate({
+                          companyId: detailQuery.data!.id,
+                          creditDelta: delta,
+                          reason: creditReason.trim(),
+                        });
+                      }}
+                    >
+                      <div className="flex items-center justify-between rounded-xl bg-white px-3.5 py-2.5 text-xs ring-1 ring-slate-200/70">
+                        <span className="text-slate-500">Số dư Credit hiện tại</span>
+                        <span className="text-base font-bold text-[#E8872A]">
+                          {(detailQuery.data.creditBalance ?? 0).toLocaleString('vi-VN')} Credit
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setCreditMode('add')}
+                          className={clsx(
+                            'rounded-xl px-3 py-2 text-xs font-semibold transition',
+                            creditMode === 'add'
+                              ? 'bg-emerald-600 text-white shadow-sm'
+                              : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50',
+                          )}
+                        >
+                          + Cộng thêm Credit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCreditMode('deduct')}
+                          className={clsx(
+                            'rounded-xl px-3 py-2 text-xs font-semibold transition',
+                            creditMode === 'deduct'
+                              ? 'bg-rose-600 text-white shadow-sm'
+                              : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50',
+                          )}
+                        >
+                          − Trừ bớt Credit
+                        </button>
+                      </div>
+
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Số lượng Credit
+                        <Input
+                          type="number"
+                          min={1}
+                          max={100000}
+                          required
+                          className="mt-1 bg-white"
+                          value={creditAmount}
+                          onChange={(e) => setCreditAmount(e.target.value)}
+                        />
+                      </label>
+
+                      <label className="block text-xs font-semibold text-[#072348]">
+                        Lý do điều chỉnh (bắt buộc — ghi sổ cái Credit &amp; Audit Log)
+                        <Input
+                          required
+                          className="mt-1 bg-white"
+                          value={creditReason}
+                          onChange={(e) => setCreditReason(e.target.value)}
+                          placeholder="VD: Tặng 20 Credit khuyến mãi khai trương / Bù Credit do lỗi..."
+                        />
+                      </label>
+
+                      <div className="flex justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => setDrawerTab('overview')}
+                        >
+                          Huỷ
+                        </Button>
+                        <button
+                          type="submit"
+                          disabled={creditMutation.isPending}
+                          className={clsx(
+                            'inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-50',
+                            creditMode === 'add'
+                              ? 'bg-[#E8872A] hover:bg-[#d6781f]'
+                              : 'bg-rose-600 hover:bg-rose-700',
+                          )}
+                        >
+                          <Coins className="h-3.5 w-3.5" />
+                          {creditMutation.isPending
+                            ? 'Đang xử lý…'
+                            : creditMode === 'add'
+                              ? 'Cộng Credit ngay'
+                              : 'Trừ Credit ngay'}
+                        </button>
+                      </div>
+                    </form>
+                  ) : drawerTab === 'edit' && editDraft ? (
                     <form
                       className="space-y-3"
                       onSubmit={(e) => {
@@ -1098,7 +1485,7 @@ export function AdminCompaniesPage() {
         <div
           className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
           onClick={() => {
-            if (!patchMutation.isPending && !deleteMutation.isPending) {
+            if (!patchMutation.isPending && !deleteMutation.isPending && !bulkMutation.isPending) {
               setPendingAction(null);
             }
           }}
@@ -1107,66 +1494,80 @@ export function AdminCompaniesPage() {
             className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-base font-bold text-[#072348]">{pendingAction.title}</h3>
-            <p className="mt-1 text-xs font-semibold text-slate-700">
-              {pendingAction.company.code} · {pendingAction.company.name}
-            </p>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-              {pendingAction.description}
-            </p>
+            {(() => {
+              const modalBusy =
+                patchMutation.isPending || deleteMutation.isPending || bulkMutation.isPending;
+              return (
+                <>
+                  <h3 className="text-base font-bold text-[#072348]">{pendingAction.title}</h3>
+                  <p className="mt-1 text-xs font-semibold text-slate-700">
+                    {pendingAction.kind === 'bulk'
+                      ? `Áp dụng cho ${pendingAction.companyIds.length} công ty đã chọn`
+                      : `${pendingAction.company.code} · ${pendingAction.company.name}`}
+                  </p>
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                    {pendingAction.description}
+                  </p>
 
-            <label className="mt-4 block text-xs font-semibold text-[#072348]">
-              Lý do / ghi chú nội bộ (tuỳ chọn — lưu Audit Log)
-              <textarea
-                rows={3}
-                value={actionNote}
-                onChange={(e) => setActionNote(e.target.value)}
-                placeholder="VD: Công ty test nội bộ, tin tuyển dụng vi phạm, chưa cung cấp GPKD..."
-                className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#0B468C]"
-              />
-            </label>
+                  <label className="mt-4 block text-xs font-semibold text-[#072348]">
+                    Lý do / ghi chú nội bộ (tuỳ chọn — lưu Audit Log)
+                    <textarea
+                      rows={3}
+                      value={actionNote}
+                      onChange={(e) => setActionNote(e.target.value)}
+                      placeholder="VD: Công ty test nội bộ, tin tuyển dụng vi phạm, chưa cung cấp GPKD..."
+                      className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#0B468C]"
+                    />
+                  </label>
 
-            {modalError ? (
-              <p className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
-                {modalError}
-              </p>
-            ) : null}
+                  {modalError ? (
+                    <p className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                      {modalError}
+                    </p>
+                  ) : null}
 
-            <div className="mt-4 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={patchMutation.isPending || deleteMutation.isPending}
-                onClick={() => setPendingAction(null)}
-              >
-                Huỷ
-              </Button>
-              <button
-                type="button"
-                disabled={patchMutation.isPending || deleteMutation.isPending}
-                onClick={() => {
-                  const note = actionNote.trim() || undefined;
-                  if (pendingAction.kind === 'status') {
-                    patchMutation.mutate({
-                      id: pendingAction.company.id,
-                      body: { status: pendingAction.nextStatus, note },
-                    });
-                  } else {
-                    deleteMutation.mutate({ id: pendingAction.company.id, note });
-                  }
-                }}
-                className={clsx(
-                  'rounded-xl px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-50',
-                  pendingAction.tone === 'danger'
-                    ? 'bg-rose-600 hover:bg-rose-700'
-                    : 'bg-[#072348] hover:bg-[#0B468C]',
-                )}
-              >
-                {patchMutation.isPending || deleteMutation.isPending
-                  ? 'Đang xử lý…'
-                  : pendingAction.confirmLabel}
-              </button>
-            </div>
+                  <div className="mt-4 flex justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={modalBusy}
+                      onClick={() => setPendingAction(null)}
+                    >
+                      Huỷ
+                    </Button>
+                    <button
+                      type="button"
+                      disabled={modalBusy}
+                      onClick={() => {
+                        const note = actionNote.trim() || undefined;
+                        if (pendingAction.kind === 'status') {
+                          patchMutation.mutate({
+                            id: pendingAction.company.id,
+                            body: { status: pendingAction.nextStatus, note },
+                          });
+                        } else if (pendingAction.kind === 'bulk') {
+                          bulkMutation.mutate({
+                            companyIds: pendingAction.companyIds,
+                            action: pendingAction.action,
+                            note,
+                          });
+                        } else {
+                          deleteMutation.mutate({ id: pendingAction.company.id, note });
+                        }
+                      }}
+                      className={clsx(
+                        'rounded-xl px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-50',
+                        pendingAction.tone === 'danger'
+                          ? 'bg-rose-600 hover:bg-rose-700'
+                          : 'bg-[#072348] hover:bg-[#0B468C]',
+                      )}
+                    >
+                      {modalBusy ? 'Đang xử lý…' : pendingAction.confirmLabel}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       ) : null}

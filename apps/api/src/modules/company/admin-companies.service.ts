@@ -4,6 +4,8 @@ import {
   CompanyStatus,
   JobModerationStatus,
   JobStatus,
+  type AdminBulkCompanyAction,
+  type AdminBulkCompanyActionResult,
   type AdminCompanyDetail,
   type AdminCompanyListItem,
   type AdminCompanyListPage,
@@ -332,6 +334,47 @@ export class AdminCompaniesService {
     });
     this.logger.log(`SuperAdmin xoá mềm công ty ${company.code} (${company.name})`);
     return { ok: true };
+  }
+
+  async bulkAction(
+    admin: AuthenticatedUser,
+    companyIds: string[],
+    action: AdminBulkCompanyAction,
+    note: string | undefined,
+    correlationId: string,
+  ): Promise<AdminBulkCompanyActionResult> {
+    const uniqueIds = [...new Set(companyIds)].slice(0, 100);
+    let succeeded = 0;
+    const errors: AdminBulkCompanyActionResult['errors'] = [];
+
+    for (const id of uniqueIds) {
+      try {
+        if (action === 'suspend') {
+          await this.update(admin, id, { status: CompanyStatus.Suspended, note }, correlationId);
+        } else if (action === 'activate') {
+          await this.update(admin, id, { status: CompanyStatus.Active, note }, correlationId);
+        } else if (action === 'ban') {
+          await this.update(admin, id, { status: CompanyStatus.Banned, note }, correlationId);
+        } else if (action === 'delete') {
+          await this.remove(admin, id, note, correlationId);
+        } else {
+          throw new BadRequestException('Thao tác hàng loạt không hợp lệ');
+        }
+        succeeded += 1;
+      } catch (err) {
+        errors.push({
+          companyId: id,
+          message: err instanceof Error ? err.message : 'Thao tác thất bại',
+        });
+      }
+    }
+
+    return {
+      total: uniqueIds.length,
+      succeeded,
+      failed: errors.length,
+      errors,
+    };
   }
 
   async listVerification(

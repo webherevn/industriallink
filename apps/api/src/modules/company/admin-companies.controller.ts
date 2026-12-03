@@ -22,7 +22,11 @@ import { RolesGuard } from '../../shared/security/roles.guard';
 import type { AuthenticatedUser } from '../../shared/security/security.types';
 import { AdminCompaniesService } from './admin-companies.service';
 import { ReviewCompanyVerificationDto } from './dto/review-company-verification.dto';
-import { DeleteAdminCompanyDto, UpdateAdminCompanyDto } from './dto/update-admin-company.dto';
+import {
+  AdminBulkCompanyActionDto,
+  DeleteAdminCompanyDto,
+  UpdateAdminCompanyDto,
+} from './dto/update-admin-company.dto';
 
 @ApiTags('Admin Companies')
 @ApiBearerAuth()
@@ -95,6 +99,16 @@ export class AdminCompaniesController {
       type: doc.mime,
       disposition: 'inline',
     });
+  }
+
+  @Post('bulk-action')
+  @ApiOperation({ summary: 'Thao tác hàng loạt công ty: treo / kích hoạt / cấm / xoá mềm (SuperAdmin)' })
+  bulkAction(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: AdminBulkCompanyActionDto,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.adminCompanies.bulkAction(user, dto.companyIds, dto.action, dto.note, correlationId);
   }
 
   @Get(':id')

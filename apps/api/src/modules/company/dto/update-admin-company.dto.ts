@@ -1,6 +1,23 @@
-import { CompanyStatus, type UpdateAdminCompanyRequest } from '@industriallink/contracts';
-import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsEnum, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import {
+  CompanyStatus,
+  type AdminBulkCompanyAction,
+  type UpdateAdminCompanyRequest,
+} from '@industriallink/contracts';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsBoolean,
+  IsEnum,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 export class UpdateAdminCompanyDto implements UpdateAdminCompanyRequest {
   @ApiPropertyOptional()
@@ -64,6 +81,25 @@ export class UpdateAdminCompanyDto implements UpdateAdminCompanyRequest {
 
 export class DeleteAdminCompanyDto {
   @ApiPropertyOptional({ description: 'Lý do xoá công ty (lưu Audit Log)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  note?: string;
+}
+
+export class AdminBulkCompanyActionDto {
+  @ApiProperty({ type: [String] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  companyIds!: string[];
+
+  @ApiProperty({ enum: ['suspend', 'activate', 'ban', 'delete'] })
+  @IsIn(['suspend', 'activate', 'ban', 'delete'])
+  action!: AdminBulkCompanyAction;
+
+  @ApiPropertyOptional({ description: 'Lý do / ghi chú nội bộ (lưu Audit Log)' })
   @IsOptional()
   @IsString()
   @MaxLength(1000)

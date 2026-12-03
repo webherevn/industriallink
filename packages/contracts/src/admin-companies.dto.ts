@@ -95,3 +95,18 @@ export interface UpdateAdminCompanyRequest {
   trustedEmployer?: boolean;
   note?: string;
 }
+
+export type AdminBulkCompanyAction = 'suspend' | 'activate' | 'ban' | 'delete';
+
+export interface AdminBulkCompanyActionRequest {
+  companyIds: string[];
+  action: AdminBulkCompanyAction;
+  note?: string;
+}
+
+export interface AdminBulkCompanyActionResult {
+  total: number;
+  succeeded: number;
+  failed: number;
+  errors: Array<{ companyId: string; message: string }>;
+}
