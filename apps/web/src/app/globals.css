@@ -840,6 +840,12 @@ nav[aria-label='Menu chính'] > a.px-3 {
   color: #475569;
   border-radius: 0 0.75rem 0.75rem 0;
 }
+.cms-prose::after,
+.cms-tiptap-editor::after {
+  content: '';
+  display: table;
+  clear: both;
+}
 .cms-prose img {
   margin: 1.25rem 0;
   max-width: 100%;
@@ -848,12 +854,56 @@ nav[aria-label='Menu chính'] > a.px-3 {
 }
 .cms-prose figure {
   margin: 1.5rem 0;
+  max-width: 100%;
+}
+.cms-prose figure img {
+  margin: 0 auto;
+  display: block;
+}
+.cms-prose figure[data-align='center'],
+.cms-prose img[data-align='center'] {
+  display: block;
+  margin-left: auto;
+  margin-right: auto;
+  text-align: center;
+}
+.cms-prose figure[data-align='left'],
+.cms-prose img[data-align='left'] {
+  float: left;
+  margin: 0.4rem 1.5rem 1rem 0;
+  max-width: 55%;
+}
+.cms-prose figure[data-align='right'],
+.cms-prose img[data-align='right'] {
+  float: right;
+  margin: 0.4rem 0 1rem 1.5rem;
+  max-width: 55%;
+}
+.cms-prose figure[data-align='full'],
+.cms-prose img[data-align='full'] {
+  display: block;
+  width: 100%;
+}
+.cms-prose figure[data-align='full'] img {
+  width: 100%;
+}
+@media (max-width: 640px) {
+  .cms-prose figure[data-align='left'],
+  .cms-prose img[data-align='left'],
+  .cms-prose figure[data-align='right'],
+  .cms-prose img[data-align='right'] {
+    float: none;
+    margin: 1.25rem auto;
+    max-width: 100%;
+    display: block;
+  }
 }
 .cms-prose figcaption {
   margin-top: 0.5rem;
   text-align: center;
   font-size: 0.8125rem;
-  color: #94a3b8;
+  font-style: italic;
+  color: #64748b;
 }
 .cms-prose hr {
   border: none;

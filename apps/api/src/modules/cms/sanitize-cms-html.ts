@@ -25,6 +25,8 @@ export function sanitizeCmsHtml(input: string): string {
       'strike',
       'a',
       'img',
+      'figure',
+      'figcaption',
       'h2',
       'h3',
       'h4',
@@ -62,13 +64,45 @@ export function sanitizeCmsHtml(input: string): string {
         normalized.startsWith('tel:')
       );
     };
+    const escAttr = (val: string) =>
+      val.replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const parseSafeWidth = (rawStyle: string): string | null => {
+      const m = /(?:^|;)\s*width\s*:\s*(\d{1,4}(?:\.\d+)?)(%|px)\s*(?:;|$)/i.exec(rawStyle);
+      if (!m) return null;
+      const num = Number(m[1]);
+      const unit = m[2]!.toLowerCase();
+      if (unit === '%' && num >= 10 && num <= 100) return `${num}%`;
+      if (unit === 'px' && num >= 40 && num <= 1600) return `${num}px`;
+      return null;
+    };
     if (t === 'img') {
       const src = /\bsrc\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
       const url = (src?.[2] || src?.[3] || src?.[4] || '').trim();
       if (!isSafeUrl(url)) return '';
       const altMatch = /\balt\s*=\s*("([^"]*)"|'([^']*)')/i.exec(attrs);
-      const alt = altMatch?.[2] || altMatch?.[3] || '';
-      return `<img src="${url.replace(/"/g, '')}" alt="${alt.replace(/"/g, '')}">`;
+      const alt = altMatch?.[2] ?? altMatch?.[3] ?? '';
+      const titleMatch = /\btitle\s*=\s*("([^"]*)"|'([^']*)')/i.exec(attrs);
+      const title = titleMatch?.[2] ?? titleMatch?.[3] ?? '';
+      const alignMatch = /\bdata-align\s*=\s*["']?(left|center|right|full|none)["']?/i.exec(attrs);
+      const styleRawImg = (/\bstyle\s*=\s*("[^"]*"|'[^']*')/i.exec(attrs)?.[1] ?? '').slice(1, -1);
+      const safeWidth = parseSafeWidth(styleRawImg);
+      const imgParts = [`src="${escAttr(url)}"`, `alt="${escAttr(alt)}"`];
+      if (title.trim()) imgParts.push(`title="${escAttr(title.trim())}"`);
+      if (alignMatch) imgParts.push(`data-align="${alignMatch[1]!.toLowerCase()}"`);
+      if (safeWidth) imgParts.push(`style="width: ${safeWidth}"`);
+      return `<img ${imgParts.join(' ')}>`;
+    }
+    if (t === 'figure') {
+      const figParts: string[] = [];
+      if (/\bdata-cms-image\s*=\s*["']?true["']?/i.test(attrs)) {
+        figParts.push('data-cms-image="true"');
+      }
+      const alignMatch = /\bdata-align\s*=\s*["']?(left|center|right|full|none)["']?/i.exec(attrs);
+      if (alignMatch) figParts.push(`data-align="${alignMatch[1]!.toLowerCase()}"`);
+      const styleRawFig = (/\bstyle\s*=\s*("[^"]*"|'[^']*')/i.exec(attrs)?.[1] ?? '').slice(1, -1);
+      const safeWidth = parseSafeWidth(styleRawFig);
+      if (safeWidth) figParts.push(`style="width: ${safeWidth}"`);
+      return figParts.length ? `<figure ${figParts.join(' ')}>` : '<figure>';
     }
     if (t === 'a') {
       const href = /\bhref\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
@@ -76,9 +110,26 @@ export function sanitizeCmsHtml(input: string): string {
       if (!isSafeUrl(url)) return '<a>';
       const isExternal =
         /^https?:\/\//i.test(url) && !/^https?:\/\/([a-z0-9-]+\.)?inlink\.vn(\/|$)/i.test(url);
-      return isExternal
-        ? `<a href="${url.replace(/"/g, '')}" rel="nofollow noopener noreferrer">`
-        : `<a href="${url.replace(/"/g, '')}">`;
+      const targetBlank = /\btarget\s*=\s*["']?_blank["']?/i.test(attrs);
+      const relMatch = /\brel\s*=\s*("([^"]*)"|'([^']*)')/i.exec(attrs);
+      const relRaw = relMatch ? (relMatch[2] ?? relMatch[3] ?? '') : null;
+      const safeRelSet = new Set<string>();
+      const allowedRels = new Set(['nofollow', 'sponsored', 'ugc', 'noopener', 'noreferrer']);
+      if (relRaw !== null) {
+        for (const tok of relRaw.toLowerCase().split(/\s+/)) {
+          if (allowedRels.has(tok)) safeRelSet.add(tok);
+        }
+      } else if (isExternal) {
+        safeRelSet.add('nofollow');
+      }
+      if (isExternal || targetBlank) {
+        safeRelSet.add('noopener');
+        safeRelSet.add('noreferrer');
+      }
+      const aParts = [`href="${escAttr(url)}"`];
+      if (targetBlank) aParts.push('target="_blank"');
+      if (safeRelSet.size) aParts.push(`rel="${Array.from(safeRelSet).join(' ')}"`);
+      return `<a ${aParts.join(' ')}>`;
     }
 
     const styleMatch = /\bstyle\s*=\s*("[^"]*"|'[^']*')/i.exec(attrs);

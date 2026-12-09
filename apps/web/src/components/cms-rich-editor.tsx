@@ -3,7 +3,7 @@
 import CharacterCount from '@tiptap/extension-character-count';
 import { DragHandle } from '@tiptap/extension-drag-handle-react';
 import Highlight from '@tiptap/extension-highlight';
-import Image from '@tiptap/extension-image';
+import Image, { type ImageOptions } from '@tiptap/extension-image';
 import Link from '@tiptap/extension-link';
 import NodeRange from '@tiptap/extension-node-range';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -11,7 +11,14 @@ import { TableKit } from '@tiptap/extension-table';
 import TextAlign from '@tiptap/extension-text-align';
 import { TextStyleKit } from '@tiptap/extension-text-style';
 import Underline from '@tiptap/extension-underline';
-import { EditorContent, useEditor, type Editor } from '@tiptap/react';
+import {
+  EditorContent,
+  NodeViewWrapper,
+  ReactNodeViewRenderer,
+  useEditor,
+  type Editor,
+  type NodeViewProps,
+} from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import {
   AlignCenter,
@@ -21,6 +28,7 @@ import {
   Bold,
   Code,
   Eraser,
+  ExternalLink,
   GripVertical,
   Highlighter,
   ImageIcon,
@@ -28,8 +36,10 @@ import {
   Link2,
   List,
   ListOrdered,
+  Maximize2,
   Minus,
   MoreHorizontal,
+  Pencil,
   Quote,
   Redo2,
   Strikethrough,
@@ -252,9 +262,286 @@ function FormatSelect({ editor }: { editor: Editor }) {
   );
 }
 
+type CmsImageAlign = 'left' | 'center' | 'right' | 'full';
+
+type CmsImageAttrs = {
+  src: string;
+  alt: string;
+  title: string;
+  caption: string;
+  align: CmsImageAlign;
+  width: string;
+};
+
+const IMAGE_WIDTH_PRESETS = [
+  { label: 'Mặc định (Gốc)', value: '' },
+  { label: 'Toàn khung (100%)', value: '100%' },
+  { label: 'Lớn (75%)', value: '75%' },
+  { label: 'Trung bình (50%)', value: '50%' },
+  { label: 'Nhỏ (33%)', value: '33%' },
+];
+
+function CmsImageNodeView({
+  node,
+  updateAttributes,
+  deleteNode,
+  selected,
+  getPos,
+  extension,
+}: NodeViewProps) {
+  const src = String(node.attrs.src || '');
+  const alt = String(node.attrs.alt || '');
+  const title = String(node.attrs.title || '');
+  const caption = String(node.attrs.caption || '');
+  const align = (node.attrs.align as CmsImageAlign) || 'center';
+  const width = String(node.attrs.width || '');
+
+  const onEditImage = extension.options?.onEditImage as
+    | ((attrs: CmsImageAttrs, pos: number) => void)
+    | undefined;
+
+  const openEdit = () => {
+    const pos = typeof getPos === 'function' ? getPos() : undefined;
+    if (typeof pos === 'number') {
+      onEditImage?.({ src, alt, title, caption, align, width }, pos);
+    }
+  };
+
+  const figureStyle: React.CSSProperties =
+    align === 'full'
+      ? { width: '100%' }
+      : width
+        ? { width }
+        : {};
+
+  return (
+    <NodeViewWrapper
+      className={`cms-image-node relative my-3 ${
+        align === 'left'
+          ? 'mr-5 mb-3 sm:float-left sm:max-w-[55%]'
+          : align === 'right'
+            ? 'ml-5 mb-3 sm:float-right sm:max-w-[55%]'
+            : align === 'full'
+              ? 'w-full'
+              : 'mx-auto text-center'
+      }`}
+      data-align={align}
+    >
+      {selected && (
+        <div
+          contentEditable={false}
+          onMouseDown={(e) => e.preventDefault()}
+          className="absolute -top-11 left-1/2 z-30 flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-1.5 py-1 shadow-lg"
+        >
+          <button
+            type="button"
+            title="Căn trái"
+            onClick={() => updateAttributes({ align: 'left' })}
+            className={`rounded p-1.5 transition ${
+              align === 'left'
+                ? 'bg-[#072348] text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <AlignLeft className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Căn giữa"
+            onClick={() => updateAttributes({ align: 'center' })}
+            className={`rounded p-1.5 transition ${
+              align === 'center'
+                ? 'bg-[#072348] text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <AlignCenter className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Căn phải"
+            onClick={() => updateAttributes({ align: 'right' })}
+            className={`rounded p-1.5 transition ${
+              align === 'right'
+                ? 'bg-[#072348] text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <AlignRight className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Toàn chiều rộng"
+            onClick={() => updateAttributes({ align: 'full', width: '100%' })}
+            className={`rounded p-1.5 transition ${
+              align === 'full'
+                ? 'bg-[#072348] text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+          <span className="mx-1 h-4 w-px bg-slate-200" aria-hidden />
+          <button
+            type="button"
+            title="Chỉnh sửa ảnh (Alt, tiêu đề, chú thích, kích thước)"
+            onClick={openEdit}
+            className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-semibold text-[#072348] hover:bg-slate-100"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            <span>Chỉnh sửa</span>
+          </button>
+          {!alt.trim() && (
+            <button
+              type="button"
+              onClick={openEdit}
+              title="Ảnh chưa có thẻ Alt — bấm để thêm chuẩn SEO"
+              className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 hover:bg-amber-100"
+            >
+              Thiếu Alt
+            </button>
+          )}
+          <span className="mx-0.5 h-4 w-px bg-slate-200" aria-hidden />
+          <button
+            type="button"
+            title="Xoá ảnh"
+            onClick={() => deleteNode()}
+            className="rounded p-1.5 text-rose-600 hover:bg-rose-50"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      <figure
+        style={figureStyle}
+        onDoubleClick={openEdit}
+        className={`inline-block max-w-full cursor-pointer rounded-lg transition ${
+          selected ? 'ring-2 ring-[#e8872a] ring-offset-2' : 'hover:ring-1 hover:ring-slate-300'
+        } ${align === 'full' ? 'block w-full' : ''}`}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={src}
+          alt={alt}
+          title={title || undefined}
+          draggable={false}
+          className={`h-auto max-w-full rounded-md ${align === 'full' || width ? 'w-full' : 'mx-auto'}`}
+        />
+        {caption && (
+          <figcaption className="mt-1.5 px-2 text-center text-xs italic text-slate-500">
+            {caption}
+          </figcaption>
+        )}
+      </figure>
+    </NodeViewWrapper>
+  );
+}
+
+const CmsSeoImage = Image.extend<
+  ImageOptions & {
+    onEditImage?: (attrs: CmsImageAttrs, pos: number) => void;
+  }
+>({
+  addOptions() {
+    return {
+      ...this.parent?.(),
+      inline: false,
+      allowBase64: false,
+      HTMLAttributes: {},
+      resize: false,
+      onEditImage: undefined,
+    };
+  },
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      caption: { default: '' },
+      align: { default: 'center' },
+      width: { default: '' },
+    };
+  },
+  parseHTML() {
+    return [
+      {
+        tag: 'figure',
+        getAttrs: (el) => {
+          const dom = el as HTMLElement;
+          const img = dom.querySelector('img');
+          if (!img) return false;
+          const src = img.getAttribute('src');
+          if (!src) return false;
+          const figcaption = dom.querySelector('figcaption');
+          const align =
+            dom.getAttribute('data-align') ||
+            img.getAttribute('data-align') ||
+            'center';
+          const width = dom.style?.width || img.style?.width || '';
+          return {
+            src,
+            alt: img.getAttribute('alt') || '',
+            title: img.getAttribute('title') || '',
+            caption: figcaption?.textContent?.trim() || '',
+            align,
+            width,
+          };
+        },
+      },
+      {
+        tag: 'img[src]',
+        getAttrs: (el) => {
+          const img = el as HTMLElement;
+          if (img.closest('figure')) return false;
+          return {
+            src: img.getAttribute('src'),
+            alt: img.getAttribute('alt') || '',
+            title: img.getAttribute('title') || '',
+            caption: '',
+            align: img.getAttribute('data-align') || 'center',
+            width: img.style?.width || '',
+          };
+        },
+      },
+    ];
+  },
+  renderHTML({ node }) {
+    const src = String(node.attrs.src || '');
+    const alt = String(node.attrs.alt || '');
+    const title = String(node.attrs.title || '').trim();
+    const caption = String(node.attrs.caption || '').trim();
+    const align = String(node.attrs.align || 'center');
+    const width = String(node.attrs.width || '').trim();
+
+    if (caption) {
+      const figAttrs: Record<string, string> = {
+        'data-cms-image': 'true',
+        'data-align': align,
+      };
+      if (width) figAttrs.style = `width: ${width}`;
+      const imgAttrs: Record<string, string> = { src, alt };
+      if (title) imgAttrs.title = title;
+      return ['figure', figAttrs, ['img', imgAttrs], ['figcaption', {}, caption]];
+    }
+
+    const imgAttrs: Record<string, string> = {
+      src,
+      alt,
+      'data-align': align,
+    };
+    if (title) imgAttrs.title = title;
+    if (width) imgAttrs.style = `width: ${width}`;
+    return ['img', imgAttrs];
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(CmsImageNodeView);
+  },
+});
+
 export function CmsRichEditor({ value, onChange, placeholder, compact = false }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<Editor | null>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const openEditImageRef = useRef<((attrs: CmsImageAttrs, pos: number) => void) | null>(null);
   const [mode, setMode] = useState<'visual' | 'text'>('visual');
   const [kitchenSink, setKitchenSink] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -262,13 +549,48 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('https://');
   const [linkText, setLinkText] = useState('');
+  const [linkOriginalText, setLinkOriginalText] = useState('');
+  const [linkEditingExisting, setLinkEditingExisting] = useState(false);
+  const [linkTargetBlank, setLinkTargetBlank] = useState(false);
+  const [linkNofollow, setLinkNofollow] = useState(false);
+  const [linkBubble, setLinkBubble] = useState<{
+    top: number;
+    left: number;
+    href: string;
+    target: string;
+    rel: string;
+  } | null>(null);
   const [imageOpen, setImageOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryMode, setLibraryMode] = useState<'insert' | 'replace'>('insert');
   const [imageAlt, setImageAlt] = useState('');
   const [imageUrl, setImageUrl] = useState('');
+  const [editImageOpen, setEditImageOpen] = useState(false);
+  const [editImagePos, setEditImagePos] = useState<number | null>(null);
+  const [editImageForm, setEditImageForm] = useState<CmsImageAttrs>({
+    src: '',
+    alt: '',
+    title: '',
+    caption: '',
+    align: 'center',
+    width: '',
+  });
   const [htmlDraft, setHtmlDraft] = useState(value || '');
   const skipNextSync = useRef(false);
   const [, setToolbarTick] = useState(0);
+
+  openEditImageRef.current = (attrs, pos) => {
+    setEditImagePos(pos);
+    setEditImageForm({
+      src: attrs.src || '',
+      alt: attrs.alt || '',
+      title: attrs.title || '',
+      caption: attrs.caption || '',
+      align: attrs.align || 'center',
+      width: attrs.width || '',
+    });
+    setEditImageOpen(true);
+  };
 
   const editorMinClass = compact
     ? 'cms-tiptap-editor prose prose-slate max-w-none min-h-[160px] px-4 py-3 pl-9 outline-none text-[15px]'
@@ -291,11 +613,11 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       Link.configure({
         openOnClick: false,
-        HTMLAttributes: { rel: 'nofollow noopener noreferrer' },
+        HTMLAttributes: { rel: null, target: null },
       }),
-      Image.configure({
+      CmsSeoImage.configure({
         allowBase64: false,
-        HTMLAttributes: { class: 'max-w-full h-auto rounded-md' },
+        onEditImage: (attrs, pos) => openEditImageRef.current?.(attrs, pos),
       }),
       TableKit.configure({
         table: { resizable: true },
@@ -359,7 +681,37 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
   useEffect(() => {
     editorRef.current = editor;
     if (!editor) return;
-    const refresh = () => setToolbarTick((n) => n + 1);
+    const syncLinkBubble = () => {
+      if (!editor.isActive('link')) {
+        setLinkBubble(null);
+        return;
+      }
+      const attrs = editor.getAttributes('link');
+      const href = String(attrs.href || '');
+      if (!href || !shellRef.current) {
+        setLinkBubble(null);
+        return;
+      }
+      try {
+        const coords = editor.view.coordsAtPos(editor.state.selection.from);
+        const shellRect = shellRef.current.getBoundingClientRect();
+        const rawLeft = coords.left - shellRect.left;
+        const maxLeft = Math.max(8, shellRect.width - 330);
+        setLinkBubble({
+          top: Math.max(8, coords.bottom - shellRect.top + 8),
+          left: Math.min(Math.max(8, rawLeft), maxLeft),
+          href,
+          target: String(attrs.target || ''),
+          rel: String(attrs.rel || ''),
+        });
+      } catch {
+        setLinkBubble(null);
+      }
+    };
+    const refresh = () => {
+      setToolbarTick((n) => n + 1);
+      syncLinkBubble();
+    };
     editor.on('selectionUpdate', refresh);
     editor.on('transaction', refresh);
     return () => {
@@ -418,11 +770,23 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
 
   function openLinkDialog() {
     if (!editor) return;
-    const prev = (editor.getAttributes('link').href as string | undefined) || 'https://';
+    const isExisting = editor.isActive('link');
+    const attrs = editor.getAttributes('link');
+    const prev = (attrs.href as string | undefined) || 'https://';
+    const prevTarget = String(attrs.target || '');
+    const prevRel = String(attrs.rel || '');
+    let selected = '';
+    if (isExisting && editor.state.selection.empty) {
+      editor.chain().focus().extendMarkRange('link').run();
+    }
     const { from, to, empty } = editor.state.selection;
-    const selected = empty ? '' : editor.state.doc.textBetween(from, to, ' ');
+    selected = empty ? '' : editor.state.doc.textBetween(from, to, ' ');
+    setLinkEditingExisting(isExisting);
     setLinkUrl(prev);
     setLinkText(selected);
+    setLinkOriginalText(selected);
+    setLinkTargetBlank(prevTarget === '_blank');
+    setLinkNofollow(prevRel.toLowerCase().includes('nofollow'));
     setLinkOpen(true);
   }
 
@@ -434,16 +798,60 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
       setLinkOpen(false);
       return;
     }
-    if (linkText && editor.state.selection.empty) {
-      editor
-        .chain()
-        .focus()
-        .insertContent(`<a href="${url.replace(/"/g, '')}">${linkText.replace(/</g, '')}</a>`)
+    const relTokens: string[] = [];
+    if (linkNofollow) relTokens.push('nofollow');
+    if (linkTargetBlank) {
+      relTokens.push('noopener', 'noreferrer');
+    }
+    const linkAttrs = {
+      href: url,
+      target: linkTargetBlank ? '_blank' : null,
+      rel: relTokens.length ? relTokens.join(' ') : null,
+    };
+
+    const trimmedText = linkText.trim();
+    if (trimmedText && (editor.state.selection.empty || (linkEditingExisting && trimmedText !== linkOriginalText))) {
+      const targetAttr = linkAttrs.target ? ` target="${linkAttrs.target}"` : '';
+      const relAttr = linkAttrs.rel ? ` rel="${linkAttrs.rel}"` : '';
+      const chain = editor.chain().focus();
+      if (linkEditingExisting) chain.extendMarkRange('link');
+      chain
+        .insertContent(`<a href="${escHtml(url)}"${targetAttr}${relAttr}>${escHtml(trimmedText)}</a>`)
         .run();
     } else {
-      editor.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
+      editor.chain().focus().extendMarkRange('link').setLink(linkAttrs).run();
     }
     setLinkOpen(false);
+  }
+
+  function applyEditImage() {
+    if (!editor) return;
+    const nextAttrs = {
+      src: editImageForm.src.trim(),
+      alt: editImageForm.alt.trim(),
+      title: editImageForm.title.trim(),
+      caption: editImageForm.caption.trim(),
+      align: editImageForm.align,
+      width: editImageForm.align === 'full' ? '100%' : editImageForm.width.trim(),
+    };
+    if (!nextAttrs.src) {
+      setEditImageOpen(false);
+      return;
+    }
+    if (editImagePos !== null && editImagePos >= 0) {
+      const node = editor.state.doc.nodeAt(editImagePos);
+      if (node && node.type.name === 'image') {
+        const tr = editor.state.tr.setNodeMarkup(editImagePos, undefined, {
+          ...node.attrs,
+          ...nextAttrs,
+        });
+        editor.view.dispatch(tr);
+        setEditImageOpen(false);
+        return;
+      }
+    }
+    editor.chain().focus().updateAttributes('image', nextAttrs).run();
+    setEditImageOpen(false);
   }
 
   function switchToText() {
@@ -725,10 +1133,54 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
             )}
           </div>
 
-          <div className="cms-tiptap-shell relative">
+          <div ref={shellRef} className="cms-tiptap-shell relative">
             <DragHandle editor={editor} className="cms-drag-handle">
               <GripVertical className="h-4 w-4" />
             </DragHandle>
+            {linkBubble && !linkOpen && !editImageOpen && (
+              <div
+                onMouseDown={(e) => e.preventDefault()}
+                style={{ top: linkBubble.top, left: linkBubble.left }}
+                className="absolute z-30 flex max-w-[340px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 shadow-lg"
+              >
+                <a
+                  href={linkBubble.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={linkBubble.href}
+                  className="inline-flex min-w-0 max-w-[190px] items-center gap-1 truncate text-xs font-medium text-[#0f3d6e] hover:underline"
+                >
+                  <ExternalLink className="h-3 w-3 shrink-0 text-slate-400" />
+                  <span className="truncate">{linkBubble.href}</span>
+                </a>
+                {linkBubble.rel.toLowerCase().includes('nofollow') && (
+                  <span className="shrink-0 rounded bg-slate-100 px-1 py-0.5 text-[10px] font-medium text-slate-500">
+                    nofollow
+                  </span>
+                )}
+                <span className="mx-0.5 h-4 w-px shrink-0 bg-slate-200" aria-hidden />
+                <button
+                  type="button"
+                  title="Sửa liên kết"
+                  onClick={openLinkDialog}
+                  className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-xs font-semibold text-[#072348] hover:bg-slate-100"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Sửa</span>
+                </button>
+                <button
+                  type="button"
+                  title="Xoá liên kết"
+                  onClick={() => {
+                    editor.chain().focus().extendMarkRange('link').unsetLink().run();
+                    setLinkBubble(null);
+                  }}
+                  className="inline-flex shrink-0 items-center rounded p-1 text-rose-600 hover:bg-rose-50"
+                >
+                  <Unlink className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             <EditorContent editor={editor} />
           </div>
         </>
@@ -776,40 +1228,217 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
       />
 
       {linkOpen && (
-        <Modal title="Chèn / sửa liên kết" onClose={() => setLinkOpen(false)}>
+        <Modal title={linkEditingExisting ? 'Sửa liên kết' : 'Chèn liên kết'} onClose={() => setLinkOpen(false)}>
           <div className="space-y-3">
             <label className="block text-xs font-semibold text-slate-600">
-              URL
+              URL liên kết
               <input
                 className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand-500"
                 value={linkUrl}
                 onChange={(e) => setLinkUrl(e.target.value)}
-                placeholder="https://…"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    applyLink();
+                  }
+                }}
+                placeholder="https://… hoặc /viec-lam/…"
                 autoFocus
               />
             </label>
             <label className="block text-xs font-semibold text-slate-600">
-              Văn bản liên kết (nếu chưa bôi đen)
+              Văn bản hiển thị (Anchor text)
               <input
                 className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand-500"
                 value={linkText}
                 onChange={(e) => setLinkText(e.target.value)}
+                placeholder="Nhập chữ hiển thị của liên kết"
               />
             </label>
+            <div className="space-y-1.5 rounded-md border border-slate-100 bg-slate-50/70 px-3 py-2">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={linkTargetBlank}
+                  onChange={(e) => setLinkTargetBlank(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 accent-[#072348]"
+                />
+                Mở liên kết trong tab mới (<code className="text-[11px]">target=&quot;_blank&quot;</code>)
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={linkNofollow}
+                  onChange={(e) => setLinkNofollow(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 accent-[#072348]"
+                />
+                Thêm <code className="text-[11px]">rel=&quot;nofollow&quot;</code> (SEO cho link ngoài / tài trợ)
+              </label>
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              {linkEditingExisting ? (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                  onClick={() => {
+                    editor.chain().focus().extendMarkRange('link').unsetLink().run();
+                    setLinkOpen(false);
+                    setLinkBubble(null);
+                  }}
+                >
+                  <Unlink className="h-3.5 w-3.5" /> Xoá liên kết
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="rounded px-3 py-1.5 text-sm font-semibold text-slate-600 hover:bg-slate-100"
+                  onClick={() => setLinkOpen(false)}
+                >
+                  Huỷ
+                </button>
+                <button
+                  type="button"
+                  className="rounded bg-brand-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-700"
+                  onClick={applyLink}
+                >
+                  Áp dụng
+                </button>
+              </div>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {editImageOpen && (
+        <Modal title="Chỉnh sửa chi tiết ảnh (SEO)" onClose={() => setEditImageOpen(false)}>
+          <div className="space-y-3">
+            {editImageForm.src && (
+              <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={editImageForm.src}
+                  alt={editImageForm.alt || 'Preview'}
+                  className="h-16 w-24 shrink-0 rounded border border-slate-200 bg-white object-cover"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="truncate text-xs font-medium text-slate-600" title={editImageForm.src}>
+                    {editImageForm.src}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLibraryMode('replace');
+                      setLibraryOpen(true);
+                    }}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Thay ảnh từ Thư viện
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <label className="block text-xs font-semibold text-slate-600">
+              Văn bản thay thế — Alt text <span className="font-normal text-emerald-700">(Quan trọng cho SEO)</span>
+              <input
+                className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand-500"
+                value={editImageForm.alt}
+                onChange={(e) => setEditImageForm((f) => ({ ...f, alt: e.target.value }))}
+                placeholder="Mô tả nội dung ảnh chứa từ khoá tự nhiên…"
+                autoFocus
+              />
+            </label>
+
+            <label className="block text-xs font-semibold text-slate-600">
+              Tiêu đề ảnh (Title attribute)
+              <input
+                className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand-500"
+                value={editImageForm.title}
+                onChange={(e) => setEditImageForm((f) => ({ ...f, title: e.target.value }))}
+                placeholder="Hiển thị khi di chuột lên ảnh"
+              />
+            </label>
+
+            <label className="block text-xs font-semibold text-slate-600">
+              Chú thích ảnh (Caption / &lt;figcaption&gt;)
+              <textarea
+                rows={2}
+                className="mt-1 w-full rounded border border-slate-300 px-3 py-1.5 text-sm outline-none focus:border-brand-500"
+                value={editImageForm.caption}
+                onChange={(e) => setEditImageForm((f) => ({ ...f, caption: e.target.value }))}
+                placeholder="Dòng chú thích hiển thị bên dưới ảnh (để trống nếu không cần)"
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <span className="block text-xs font-semibold text-slate-600">Căn chỉnh lề</span>
+                <div className="mt-1 grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      { v: 'left', label: 'Trái', icon: AlignLeft },
+                      { v: 'center', label: 'Giữa', icon: AlignCenter },
+                      { v: 'right', label: 'Phải', icon: AlignRight },
+                      { v: 'full', label: 'Đầy', icon: Maximize2 },
+                    ] as const
+                  ).map(({ v, label, icon: Icon }) => (
+                    <button
+                      key={v}
+                      type="button"
+                      title={label}
+                      onClick={() =>
+                        setEditImageForm((f) => ({
+                          ...f,
+                          align: v,
+                          width: v === 'full' ? '100%' : f.width === '100%' ? '' : f.width,
+                        }))
+                      }
+                      className={`flex flex-col items-center justify-center rounded border py-1.5 text-[10px] font-semibold transition ${
+                        editImageForm.align === v
+                          ? 'border-[#072348] bg-[#072348] text-white'
+                          : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span className="mt-0.5">{label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="block text-xs font-semibold text-slate-600">
+                Kích thước hiển thị
+                <select
+                  className="mt-1 h-[46px] w-full rounded border border-slate-300 bg-white px-2.5 text-sm font-normal text-slate-700 outline-none focus:border-brand-500"
+                  value={editImageForm.width}
+                  onChange={(e) => setEditImageForm((f) => ({ ...f, width: e.target.value }))}
+                >
+                  {IMAGE_WIDTH_PRESETS.map((p) => (
+                    <option key={p.label} value={p.value}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
                 className="rounded px-3 py-1.5 text-sm font-semibold text-slate-600 hover:bg-slate-100"
-                onClick={() => setLinkOpen(false)}
+                onClick={() => setEditImageOpen(false)}
               >
                 Huỷ
               </button>
               <button
                 type="button"
                 className="rounded bg-brand-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-700"
-                onClick={applyLink}
+                onClick={applyEditImage}
               >
-                Áp dụng
+                Cập nhật ảnh
               </button>
             </div>
           </div>
@@ -844,7 +1473,10 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
               <button
                 type="button"
                 className="rounded border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                onClick={() => setLibraryOpen(true)}
+                onClick={() => {
+                  setLibraryMode('insert');
+                  setLibraryOpen(true);
+                }}
               >
                 Thư viện
               </button>
@@ -882,6 +1514,11 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
         open={libraryOpen}
         onClose={() => setLibraryOpen(false)}
         onSelect={(url) => {
+          if (libraryMode === 'replace') {
+            setEditImageForm((f) => ({ ...f, src: url }));
+            setLibraryOpen(false);
+            return;
+          }
           if (!editor) return;
           editor.chain().focus().setImage({ src: url, alt: imageAlt || '' }).run();
           setImageOpen(false);
