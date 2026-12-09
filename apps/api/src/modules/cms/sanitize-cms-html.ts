@@ -33,6 +33,16 @@ export function sanitizeCmsHtml(input: string): string {
       'code',
       'mark',
       'span',
+      'table',
+      'thead',
+      'tbody',
+      'tfoot',
+      'tr',
+      'th',
+      'td',
+      'caption',
+      'colgroup',
+      'col',
     ]);
     if (!allowed.has(t)) return '';
     if (t === 'br') return '<br>';
@@ -75,7 +85,7 @@ export function sanitizeCmsHtml(input: string): string {
     const styleRaw = styleMatch?.[1]?.slice(1, -1) ?? '';
     const parts: string[] = [];
     const textAlign = /text-align\s*:\s*(left|center|right|justify)/i.exec(styleRaw);
-    if (textAlign && ['p', 'h2', 'h3', 'h4', 'blockquote'].includes(t)) {
+    if (textAlign && ['p', 'h2', 'h3', 'h4', 'blockquote', 'th', 'td'].includes(t)) {
       parts.push(`text-align: ${textAlign[1]!.toLowerCase()}`);
     }
     const color = /(?:^|;)\s*color\s*:\s*(#[0-9a-fA-F]{3,8}|rgb\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\)|[a-zA-Z]+)\s*(?:;|$)/i.exec(
@@ -121,6 +131,24 @@ export function sanitizeCmsHtml(input: string): string {
       if (!keep.length) return '';
       return `<span style="${keep.join('; ')}">`;
     }
+    if (t === 'th' || t === 'td') {
+      const cellAttrs: string[] = [];
+      const colspan = /\bcolspan\s*=\s*["']?(\d{1,2})["']?/i.exec(attrs);
+      if (colspan && Number(colspan[1]) > 1 && Number(colspan[1]) <= 20) {
+        cellAttrs.push(`colspan="${Number(colspan[1])}"`);
+      }
+      const rowspan = /\browspan\s*=\s*["']?(\d{1,2})["']?/i.exec(attrs);
+      if (rowspan && Number(rowspan[1]) > 1 && Number(rowspan[1]) <= 50) {
+        cellAttrs.push(`rowspan="${Number(rowspan[1])}"`);
+      }
+      if (t === 'th') {
+        const scope = /\bscope\s*=\s*["']?(col|row|colgroup|rowgroup)["']?/i.exec(attrs);
+        if (scope) cellAttrs.push(`scope="${scope[1]!.toLowerCase()}"`);
+      }
+      if (parts.length) cellAttrs.push(`style="${parts.join('; ')}"`);
+      return cellAttrs.length ? `<${t} ${cellAttrs.join(' ')}>` : `<${t}>`;
+    }
+
     if (parts.length) return `<${t} style="${parts.join('; ')}">`;
     return `<${t}>`;
   });

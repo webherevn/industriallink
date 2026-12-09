@@ -7,6 +7,7 @@ import Image from '@tiptap/extension-image';
 import Link from '@tiptap/extension-link';
 import NodeRange from '@tiptap/extension-node-range';
 import Placeholder from '@tiptap/extension-placeholder';
+import { TableKit } from '@tiptap/extension-table';
 import TextAlign from '@tiptap/extension-text-align';
 import { TextStyleKit } from '@tiptap/extension-text-style';
 import Underline from '@tiptap/extension-underline';
@@ -32,6 +33,8 @@ import {
   Quote,
   Redo2,
   Strikethrough,
+  Table2,
+  Trash2,
   Underline as UnderlineIcon,
   Undo2,
   Unlink,
@@ -91,6 +94,77 @@ const FONT_SIZES = [
   { label: '28', value: '28px' },
   { label: '32', value: '32px' },
 ];
+
+function escHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatInlineMd(raw: string): string {
+  let out = escHtml(raw.trim());
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  return out;
+}
+
+/**
+ * Chuyển đổi khối văn bản có chứa bảng Markdown (copy từ Gemini / ChatGPT / Notion)
+ * sang HTML semantic chuẩn SEO/GEO (`<table><thead>...</thead><tbody>...</tbody></table>`).
+ * Trả về `null` nếu văn bản không chứa bảng Markdown.
+ */
+function convertMarkdownTablesToHtml(plain: string): string | null {
+  const lines = plain.replace(/\r\n/g, '\n').split('\n');
+  const isSep = (line: string) =>
+    /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line);
+  const splitRow = (line: string) =>
+    line
+      .trim()
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((c) => c.trim());
+
+  let hasTable = false;
+  const blocks: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (
+      i + 1 < lines.length &&
+      lines[i]!.includes('|') &&
+      isSep(lines[i + 1]!)
+    ) {
+      hasTable = true;
+      const headers = splitRow(lines[i]!);
+      const bodyRows: string[][] = [];
+      i += 2;
+      while (i < lines.length && lines[i]!.trim() !== '' && lines[i]!.includes('|')) {
+        bodyRows.push(splitRow(lines[i]!));
+        i += 1;
+      }
+      const thead = `<thead><tr>${headers.map((h) => `<th><p>${formatInlineMd(h)}</p></th>`).join('')}</tr></thead>`;
+      const tbody = `<tbody>${bodyRows
+        .map(
+          (row) =>
+            `<tr>${headers
+              .map((_, colIdx) => `<td><p>${formatInlineMd(row[colIdx] ?? '')}</p></td>`)
+              .join('')}</tr>`,
+        )
+        .join('')}</tbody>`;
+      blocks.push(`<table>${thead}${tbody}</table>`);
+      continue;
+    }
+    const text = lines[i]!.trim();
+    if (text) {
+      blocks.push(`<p>${formatInlineMd(text)}</p>`);
+    }
+    i += 1;
+  }
+
+  return hasTable ? blocks.join('') : null;
+}
 
 function ToolbarBtn({
   onClick,
@@ -180,6 +254,7 @@ function FormatSelect({ editor }: { editor: Editor }) {
 
 export function CmsRichEditor({ value, onChange, placeholder, compact = false }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const editorRef = useRef<Editor | null>(null);
   const [mode, setMode] = useState<'visual' | 'text'>('visual');
   const [kitchenSink, setKitchenSink] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -222,6 +297,9 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
         allowBase64: false,
         HTMLAttributes: { class: 'max-w-full h-auto rounded-md' },
       }),
+      TableKit.configure({
+        table: { resizable: true },
+      }),
       NodeRange,
       Placeholder.configure({
         placeholder:
@@ -237,12 +315,24 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
       },
       handlePaste: (_view, event) => {
         const items = event.clipboardData?.items;
-        if (!items) return false;
-        for (const item of Array.from(items)) {
-          if (item.type.startsWith('image/')) {
+        if (items) {
+          for (const item of Array.from(items)) {
+            if (item.type.startsWith('image/')) {
+              event.preventDefault();
+              const file = item.getAsFile();
+              if (file) void uploadImageFile(file);
+              return true;
+            }
+          }
+        }
+        // Nếu dán bảng dạng Markdown (copy plain text từ Gemini / ChatGPT / Notion) mà clipboard không có HTML <table>
+        const htmlData = event.clipboardData?.getData('text/html') ?? '';
+        const textData = event.clipboardData?.getData('text/plain') ?? '';
+        if (textData && !/<table\b/i.test(htmlData)) {
+          const converted = convertMarkdownTablesToHtml(textData);
+          if (converted && editorRef.current) {
             event.preventDefault();
-            const file = item.getAsFile();
-            if (file) void uploadImageFile(file);
+            editorRef.current.chain().focus().insertContent(converted).run();
             return true;
           }
         }
@@ -267,6 +357,7 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
   });
 
   useEffect(() => {
+    editorRef.current = editor;
     if (!editor) return;
     const refresh = () => setToolbarTick((n) => n + 1);
     editor.on('selectionUpdate', refresh);
@@ -506,6 +597,15 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
                 <ImageIcon className="h-4 w-4" />
               </ToolbarBtn>
               <ToolbarBtn
+                title="Chèn bảng (3×3)"
+                active={editor.isActive('table')}
+                onClick={() =>
+                  editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+                }
+              >
+                <Table2 className="h-4 w-4" />
+              </ToolbarBtn>
+              <ToolbarBtn
                 title="Thanh công cụ mở rộng"
                 active={kitchenSink}
                 onClick={() => setKitchenSink((v) => !v)}
@@ -513,6 +613,60 @@ export function CmsRichEditor({ value, onChange, placeholder, compact = false }:
                 <MoreHorizontal className="h-4 w-4" />
               </ToolbarBtn>
             </div>
+
+            {editor.isActive('table') && (
+              <div className="flex flex-wrap items-center gap-1 border-t border-slate-200/80 pt-1 text-[11px]">
+                <span className="px-1.5 font-semibold text-[#072348]">Bảng:</span>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => editor.chain().focus().addRowAfter().run()}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  + Hàng dưới
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => editor.chain().focus().addColumnAfter().run()}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  + Cột phải
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => editor.chain().focus().deleteRow().run()}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Xoá hàng
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => editor.chain().focus().deleteColumn().run()}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Xoá cột
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => editor.chain().focus().toggleHeaderRow().run()}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Hàng tiêu đề
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => editor.chain().focus().deleteTable().run()}
+                  className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 font-semibold text-rose-700 hover:bg-rose-100"
+                >
+                  <Trash2 className="h-3 w-3" /> Xoá bảng
+                </button>
+              </div>
+            )}
 
             {kitchenSink && (
               <div className="flex flex-wrap items-center gap-0.5 border-t border-slate-200/80 pt-1">
