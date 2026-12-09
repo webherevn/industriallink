@@ -10,6 +10,12 @@ export const LISTING_ROTATE_MS = 10_000;
 
 type Tier = 'spotlight' | 'paid' | 'starter';
 
+const TIER_ORDER: Record<Tier, number> = {
+  spotlight: 0,
+  paid: 1,
+  starter: 2,
+};
+
 /** Tin đăng Plus là gói tin nổi bật (chuyên sâu). Enterprise nằm cùng các gói trả phí còn lại. */
 export function listingTier(planCode: string | null | undefined): Tier {
   if (planCode === 'TIN_DANG_PLUS' || planCode === 'DOANH_NGHIEP') return 'spotlight';
@@ -52,11 +58,19 @@ function takePrefer<T>(count: number, sources: T[][]): T[] {
  * Đủ cả ba nhóm thì giữ 6 + 4 + 2.
  * Nhóm nào thiếu thì nhóm khác lấp cho đầy trang, không để trống ô phía trên.
  */
-function fillPage<T>(spotlight: T[], paid: T[], starter: T[]): T[] {
+function fillPage<T extends { planCode?: string | null }>(
+  spotlight: T[],
+  paid: T[],
+  starter: T[],
+): T[] {
   const top = takePrefer(SPOTLIGHT_SLOTS, [spotlight, paid, starter]);
   const mid = takePrefer(PAID_SLOTS, [paid, spotlight, starter]);
   const bot = takePrefer(STARTER_SLOTS, [starter, paid, spotlight]);
-  return [...top, ...mid, ...bot];
+  // Giữ nguyên tập tin & thứ tự xoay trong từng nhóm, chỉ xếp lại đúng thứ bậc gói
+  // để tin Nổi bật không bao giờ rơi xuống dưới tin Ưu tiên / Khám phá khi lấp ô.
+  return [...top, ...mid, ...bot].sort(
+    (a, b) => TIER_ORDER[listingTier(a.planCode)] - TIER_ORDER[listingTier(b.planCode)],
+  );
 }
 
 /** Trang 12 ô. Thiếu nhóm nào thì lấy tin nhóm khác lấp cho đủ trang. */
