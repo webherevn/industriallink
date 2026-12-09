@@ -132,7 +132,7 @@ export class NotificationService {
     try {
       const user = await this.prisma.user.findUnique({
         where: { id: payload.userId },
-        select: { id: true, email: true, displayName: true },
+        select: { id: true, email: true, displayName: true, role: true },
       });
       if (!user) {
         this.logger.warn(`OtpIssued: không tìm thấy user ${payload.userId}`);
@@ -160,6 +160,18 @@ export class NotificationService {
             ? 'đăng nhập (MFA)'
             : payload.purpose;
 
+      const baseOrigin = this.resolveOtpOrigin(user.role);
+      const verifyUrl =
+        payload.purpose === 'register'
+          ? `${baseOrigin}/register?step=otp&email=${encodeURIComponent(user.email)}`
+          : payload.purpose === 'login'
+            ? `${baseOrigin}/login?email=${encodeURIComponent(user.email)}`
+            : `${baseOrigin}/login`;
+      const ctaLabel =
+        payload.purpose === 'register'
+          ? 'Mở trang nhập mã OTP'
+          : 'Mở trang đăng nhập inLink';
+
       const sent = await this.email.sendSafe(
         buildOtpEmail({
           displayName: user.displayName,
@@ -167,6 +179,8 @@ export class NotificationService {
           otp: otp.code,
           purposeLabel,
           expiresMinutes: 10,
+          verifyUrl,
+          ctaLabel,
         }),
       );
 
@@ -810,6 +824,26 @@ export class NotificationService {
       this.logger.error(`Lỗi xử lý OfferUpdated (eventId=${event.eventId}): ${String(err)}`);
       throw err;
     }
+  }
+
+  /**
+   * Trả về đúng origin cho link nhập OTP theo vai trò người dùng.
+   * Production (inlink.vn): NTD → https://tuyendung.inlink.vn, Ứng viên → https://inlink.vn.
+   */
+  private resolveOtpOrigin(role: string): string {
+    const base = (this.email.webOrigin || 'https://inlink.vn').replace(/\/+$/, '');
+    const isRecruiter =
+      role === 'recruiter' || role === 'company_admin' || role === 'hiring_manager';
+    if (!isRecruiter) return base;
+    try {
+      const parsed = new URL(base);
+      if (parsed.hostname === 'inlink.vn' || parsed.hostname === 'www.inlink.vn') {
+        return `${parsed.protocol}//tuyendung.inlink.vn`;
+      }
+    } catch {
+      // fallback base
+    }
+    return base;
   }
 
   private toView(n: {

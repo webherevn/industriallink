@@ -38,6 +38,8 @@ export default function LoginPage() {
     const params = new URLSearchParams(window.location.search);
     setVerified(params.get('verified') === '1');
     setNextPath(safeInternalPath(params.get('next')));
+    const emailParam = params.get('email')?.trim();
+    if (emailParam) setEmail(emailParam);
     setOnAdminHost(isAdminHostname());
     setOnCrmHost(isCrmHostname());
     setOnRecruiterHost(isRecruiterHostname());
@@ -211,7 +213,19 @@ export default function LoginPage() {
                   </button>
                 </div>
               </Field>
-              {error && <p className="text-sm text-red-600">{error}</p>}
+              {error && (
+                <div className="space-y-1.5 text-sm text-red-600">
+                  <p>{error}</p>
+                  {error.toLowerCase().includes('chưa xác thực otp') && email.trim() ? (
+                    <Link
+                      href={`/register?step=otp&email=${encodeURIComponent(email.trim())}`}
+                      className="inline-block font-semibold text-brand-600 hover:underline"
+                    >
+                      Mở trang nhập mã OTP xác thực ngay →
+                    </Link>
+                  ) : null}
+                </div>
+              )}
               <Button type="submit" className="w-full" disabled={loading}>
                 {loading ? 'Đang đăng nhập...' : 'Đăng nhập'}
               </Button>
@@ -296,7 +310,19 @@ export default function LoginPage() {
                   required
                 />
               </Field>
-              {error && <p className="text-sm text-red-600">{error}</p>}
+              {error && (
+                <div className="space-y-1.5 text-sm text-red-600">
+                  <p>{error}</p>
+                  {error.toLowerCase().includes('chưa xác thực otp') && email.trim() ? (
+                    <Link
+                      href={`/register?step=otp&email=${encodeURIComponent(email.trim())}`}
+                      className="inline-block font-semibold text-brand-600 hover:underline"
+                    >
+                      Mở trang nhập mã OTP xác thực ngay →
+                    </Link>
+                  ) : null}
+                </div>
+              )}
               <Button type="submit" className="w-full" disabled={loading}>
                 {loading ? 'Đang xác thực...' : 'Xác nhận'}
               </Button>

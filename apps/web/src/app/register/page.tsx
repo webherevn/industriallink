@@ -43,6 +43,14 @@ export default function RegisterPage() {
         /* ignore */
       }
     }
+    const emailParam = params.get('email')?.trim();
+    if (emailParam) {
+      setEmail(emailParam);
+    }
+    if (params.get('step') === 'otp' && emailParam) {
+      setStep('otp');
+      setInfo('Nhập mã OTP 6 số trong email để hoàn tất xác thực tài khoản.');
+    }
   }, []);
 
   async function onSubmitForm(e: React.FormEvent) {
@@ -245,6 +253,19 @@ export default function RegisterPage() {
               onClick={onResend}
             >
               {resending ? 'Đang gửi lại...' : 'Gửi lại mã OTP'}
+            </button>
+            <button
+              type="button"
+              className="mt-2 w-full text-center text-xs text-slate-500 hover:text-slate-700"
+              disabled={loading}
+              onClick={() => {
+                setStep('form');
+                setOtp('');
+                setError(null);
+                setInfo(null);
+              }}
+            >
+              Quay lại đăng ký / đổi email
             </button>
           </>
         )}
