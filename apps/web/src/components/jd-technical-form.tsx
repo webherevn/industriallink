@@ -22,6 +22,7 @@ import {
   TRAVEL_ABILITY_LABEL,
   TravelAbility,
   WORK_ENVIRONMENT_OPTIONS,
+  inferIndustriesFromProducts,
   type JdTechnicalFieldKey,
 } from '@industriallink/contracts';
 import { joinLocationLabels, parseJoinedLocations } from '@industriallink/vn-admin';
@@ -166,6 +167,31 @@ export function JdTechnicalForm({
   // Accordion A/B/C/D — chỉ mở 1 nhóm tại 1 thời điểm; mặc định mở A.
   // Khi nhóm A hợp lệ và AI đã điền xong (formHasTechnicalJobFit = true) thì tự mở C.
   const [openGroup, setOpenGroup] = useState<GroupKey | null>(openJobFit ? 'C' : 'A');
+  const [industryManuallyEdited, setIndustryManuallyEdited] = useState(false);
+  const [industryAutoPicked, setIndustryAutoPicked] = useState(false);
+  const inferredIndustries = useMemo(
+    () => inferIndustriesFromProducts(form.equipmentSystems),
+    [form.equipmentSystems],
+  );
+  const hasDifferentInferredIndustry = useMemo(
+    () =>
+      inferredIndustries.length > 0 &&
+      (inferredIndustries.length !== form.industries.length ||
+        inferredIndustries.some((g) => !form.industries.includes(g))),
+    [inferredIndustries, form.industries],
+  );
+  const handleEquipmentChange = useCallback(
+    (equipmentSystems: string[]) => {
+      const nextInferred = inferIndustriesFromProducts(equipmentSystems);
+      if (nextInferred.length > 0 && (!industryManuallyEdited || form.industries.length === 0)) {
+        setIndustryAutoPicked(true);
+        onChange({ equipmentSystems, industries: nextInferred });
+        return;
+      }
+      onChange({ equipmentSystems });
+    },
+    [form.industries.length, industryManuallyEdited, onChange],
+  );
   const toggleGroup = useCallback(
     (key: GroupKey) => setOpenGroup((prev) => (prev === key ? null : key)),
     [],
@@ -271,12 +297,26 @@ export function JdTechnicalForm({
         <div id={criteriaAnchorId('industries')} className="scroll-mt-28">
           <NumberedFieldLabel
             title="2. Lĩnh vực / ngành kỹ thuật"
-            extra={<UncertainBadge show={uncertain.has('industries')} />}
+            description="Nếu chưa rõ ngành, chọn Thiết bị / hệ thống ở mục 8 để hệ thống tự chọn ngành phù hợp."
+            extra={
+              <span className="inline-flex items-center gap-1.5">
+                {industryAutoPicked && form.industries.length > 0 ? (
+                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200">
+                    Tự động chọn theo thiết bị
+                  </span>
+                ) : null}
+                <UncertainBadge show={uncertain.has('industries')} />
+              </span>
+            }
           />
           <MultiCheck
             options={JD_TECHNICAL_INDUSTRY_OPTIONS}
             selected={form.industries}
-            onChange={(industries) => onChange({ industries })}
+            onChange={(industries) => {
+              setIndustryManuallyEdited(true);
+              setIndustryAutoPicked(false);
+              onChange({ industries });
+            }}
             columns={2}
           />
         </div>
@@ -376,7 +416,7 @@ export function JdTechnicalForm({
           />
           <BrandTechnologySearch
             selected={form.equipmentSystems}
-            onChange={(equipmentSystems) => onChange({ equipmentSystems })}
+            onChange={handleEquipmentChange}
             suggest={suggestFromCatalog(EQUIPMENT_SYSTEM_OPTIONS)}
             placeholder="Tìm thiết bị / hệ thống (PLC, HVAC, điện công nghiệp…)"
             hint="Gõ để gợi ý. Không có trong danh sách — bấm “+ Thêm” nếu JD nêu tên cụ thể."
@@ -384,6 +424,25 @@ export function JdTechnicalForm({
           />
         </div>
 
+        {hasDifferentInferredIndustry ? (
+          <div className="-mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs text-emerald-900">
+            <span>
+              Ngành gợi ý theo thiết bị:{' '}
+              <strong>{inferredIndustries.join(', ')}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setIndustryManuallyEdited(false);
+                setIndustryAutoPicked(true);
+                onChange({ industries: inferredIndustries });
+              }}
+              className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-700"
+            >
+              Áp dụng ngành này
+            </button>
+          </div>
+        ) : null}
         <div id={criteriaAnchorId('workEnvironments')} className="scroll-mt-28">
           <NumberedFieldLabel
             title="9. Môi trường làm việc"

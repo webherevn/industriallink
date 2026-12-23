@@ -10,6 +10,7 @@ import {
   emptyJobTechnicalCriteria,
   hasTechnicalJobFitCriteria,
   matchTechnicalPosition,
+  mergeInferredIndustries,
   normalizeJobTechnicalCriteria,
   type CreateJobRequest,
   type JdTechnicalFieldKey,
@@ -87,11 +88,12 @@ function money(v: number | null | undefined): string {
 }
 
 export function parsedJobToTechnicalForm(parsed: ParsedTechnicalJobDraft): JdTechnicalFormState {
+  const equipmentSystems = parsed.equipmentSystems ?? [];
   return {
     position: parsed.position ?? '',
     jobLevel: defaultTechnicalLevelForPosition(parsed.position) ?? '',
     title: parsed.title ?? '',
-    industries: parsed.industries ?? [],
+    industries: mergeInferredIndustries(parsed.industries, equipmentSystems),
     location: parsed.location ?? '',
     experienceBand: parsed.experienceBand ?? '',
     salaryMin: money(parsed.salaryMin),

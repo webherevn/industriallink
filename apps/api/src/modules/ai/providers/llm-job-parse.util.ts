@@ -15,6 +15,7 @@ import {
   SELLING_STAGES,
   TravelAbility,
   emptyParsedSalesJobDraft,
+  mergeInferredIndustries,
   normalizeJobSalesCriteria,
   type JdSalesFieldKey,
   type ParsedSalesJobDraft,
@@ -259,8 +260,9 @@ export function normalizeParsedSalesJob(
   });
 
   const source = sourceText.trim();
-  const industries = source ? filterEvidenced(source, criteria.industries) : criteria.industries;
+  const rawIndustries = source ? filterEvidenced(source, criteria.industries) : criteria.industries;
   const productsSold = source ? filterEvidenced(source, criteria.productsSold) : criteria.productsSold;
+  const industries = mergeInferredIndustries(rawIndustries, productsSold);
   const customerSegments = source
     ? filterEvidenced(source, criteria.customerSegments)
     : criteria.customerSegments;

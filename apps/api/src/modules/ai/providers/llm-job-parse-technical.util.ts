@@ -17,6 +17,7 @@ import {
   emptyParsedTechnicalJobDraft,
   findTechnicalPositionInText,
   matchTechnicalPosition,
+  mergeInferredIndustries,
   normalizeJobTechnicalCriteria,
   type JdTechnicalFieldKey,
   type ParsedTechnicalJobDraft,
@@ -267,10 +268,11 @@ export function normalizeParsedTechnicalJob(
   });
 
   const source = sourceText.trim();
-  const industries = source ? filterEvidenced(source, criteria.industries) : criteria.industries;
+  const rawIndustries = source ? filterEvidenced(source, criteria.industries) : criteria.industries;
   const equipmentSystems = source
     ? filterEvidenced(source, criteria.equipmentSystems)
     : criteria.equipmentSystems;
+  const industries = mergeInferredIndustries(rawIndustries, equipmentSystems);
   const workEnvironments = source
     ? filterEvidenced(source, criteria.workEnvironments)
     : criteria.workEnvironments;

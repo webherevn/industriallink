@@ -9,6 +9,7 @@ import {
   defaultSalesLevelForTitle,
   emptyJobSalesCriteria,
   hasJobFitCriteria,
+  mergeInferredIndustries,
   normalizeJobSalesCriteria,
   salesLevelForForm,
   type CreateJobRequest,
@@ -85,10 +86,11 @@ function money(v: number | null | undefined): string {
 
 export function parsedJobToForm(parsed: ParsedSalesJobDraft): JdSalesFormState {
   const title = parsed.title ?? '';
+  const productsSold = parsed.productsSold ?? [];
   return {
     title,
     jobLevel: defaultSalesLevelForTitle(title) ?? '',
-    industries: parsed.industries ?? [],
+    industries: mergeInferredIndustries(parsed.industries, productsSold),
     employmentType: parsed.employmentType ?? EmploymentType.FullTime,
     location: parsed.location ?? '',
     experienceBand: parsed.experienceBand ?? '',
@@ -96,7 +98,7 @@ export function parsedJobToForm(parsed: ParsedSalesJobDraft): JdSalesFormState {
     salaryMax: money(parsed.salaryMax),
     headcount: parsed.headcount != null ? String(parsed.headcount) : '',
     deadline: parsed.deadline ?? '',
-    productsSold: parsed.productsSold ?? [],
+    productsSold,
     customerSegments: parsed.customerSegments ?? [],
     dealTypes: parsed.dealTypes ?? [],
     sellingStages: parsed.sellingStages ?? [],
