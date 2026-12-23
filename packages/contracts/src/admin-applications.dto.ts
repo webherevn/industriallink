@@ -145,3 +145,44 @@ export interface AdminRemindRecruiterResponse {
 export interface AdminApplicationNoteRequest {
   note: string;
 }
+
+export interface AdminApplicationSlaCompanyMetric {
+  companyId: string;
+  companyCode: string;
+  companyName: string;
+  planCode: string;
+  planName: string;
+  isPaidPlan: boolean;
+  contactPhone: string | null;
+  contactEmail: string | null;
+  totalApplications: number;
+  respondedCount: number;
+  pendingCount: number;
+  overdue24hCount: number;
+  overdue72hCount: number;
+  responseRatePct: number;
+  avgResponseHours: number | null;
+  paidChurnRisk: boolean;
+  lastRemindedAt: string | null;
+}
+
+export interface AdminApplicationSlaReport {
+  days: number;
+  totalApplications: number;
+  respondedApplications: number;
+  responseRatePct: number;
+  avgResponseHours: number | null;
+  paidCompaniesAtRisk: number;
+  companies: AdminApplicationSlaCompanyMetric[];
+}
+
+export interface AdminAutoSlaRunResult {
+  scannedCompanies: number;
+  remindedCompanies: number;
+  skippedRecentlyReminded: number;
+  totalPendingApps: number;
+  emailsSent: number;
+  notifiedUsers: number;
+  executedAt: string;
+}
+

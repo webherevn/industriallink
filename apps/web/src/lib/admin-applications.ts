@@ -3,13 +3,22 @@ import type {
   AdminApplicationListPage,
   AdminApplicationListQuery,
   AdminApplicationNoteRequest,
+  AdminApplicationSlaReport,
+  AdminAutoSlaRunResult,
   AdminRemindRecruiterRequest,
   AdminRemindRecruiterResponse,
 } from '@industriallink/contracts';
 import { apiRequest, asArray, withItems } from './api';
 
+export type ApplicationsPortalScope = 'admin' | 'crm';
+
+function basePath(scope: ApplicationsPortalScope): string {
+  return scope === 'crm' ? '/crm/applications' : '/admin/applications';
+}
+
 export async function fetchAdminApplications(
   params: AdminApplicationListQuery = {},
+  scope: ApplicationsPortalScope = 'admin',
 ): Promise<AdminApplicationListPage> {
   const qs = new URLSearchParams();
   if (params.status) qs.set('status', params.status);
@@ -22,7 +31,7 @@ export async function fetchAdminApplications(
   if (params.limit) qs.set('limit', String(params.limit));
   const suffix = qs.toString() ? `?${qs}` : '';
   const page = withItems(
-    await apiRequest<AdminApplicationListPage>(`/admin/applications${suffix}`),
+    await apiRequest<AdminApplicationListPage>(`${basePath(scope)}${suffix}`),
   );
   return {
     ...page,
@@ -33,16 +42,35 @@ export async function fetchAdminApplications(
 
 export async function fetchAdminApplicationDetail(
   applicationId: string,
+  scope: ApplicationsPortalScope = 'admin',
 ): Promise<AdminApplicationDetailView> {
-  return apiRequest<AdminApplicationDetailView>(`/admin/applications/${applicationId}`);
+  return apiRequest<AdminApplicationDetailView>(`${basePath(scope)}/${applicationId}`);
+}
+
+export async function fetchAdminApplicationsSlaReport(
+  days = 30,
+  scope: ApplicationsPortalScope = 'admin',
+): Promise<AdminApplicationSlaReport> {
+  const res = await apiRequest<AdminApplicationSlaReport>(
+    `${basePath(scope)}/sla-report?days=${days}`,
+  );
+  return { ...res, companies: asArray(res?.companies) };
+}
+
+export async function runAdminAutoSlaReminders(): Promise<AdminAutoSlaRunResult> {
+  return apiRequest<AdminAutoSlaRunResult>('/admin/applications/auto-sla-remind', {
+    method: 'POST',
+    body: {},
+  });
 }
 
 export async function remindAdminApplicationRecruiter(
   applicationId: string,
   body: AdminRemindRecruiterRequest,
+  scope: ApplicationsPortalScope = 'admin',
 ): Promise<AdminRemindRecruiterResponse> {
   return apiRequest<AdminRemindRecruiterResponse>(
-    `/admin/applications/${applicationId}/remind`,
+    `${basePath(scope)}/${applicationId}/remind`,
     {
       method: 'POST',
       body,
@@ -53,9 +81,10 @@ export async function remindAdminApplicationRecruiter(
 export async function remindAdminCompanyBacklog(
   companyId: string,
   body: AdminRemindRecruiterRequest,
+  scope: ApplicationsPortalScope = 'admin',
 ): Promise<AdminRemindRecruiterResponse> {
   return apiRequest<AdminRemindRecruiterResponse>(
-    `/admin/applications/companies/${companyId}/remind`,
+    `${basePath(scope)}/companies/${companyId}/remind`,
     {
       method: 'POST',
       body,
@@ -66,12 +95,10 @@ export async function remindAdminCompanyBacklog(
 export async function addAdminApplicationCskhNote(
   applicationId: string,
   body: AdminApplicationNoteRequest,
+  scope: ApplicationsPortalScope = 'admin',
 ): Promise<AdminApplicationDetailView> {
-  return apiRequest<AdminApplicationDetailView>(
-    `/admin/applications/${applicationId}/note`,
-    {
-      method: 'POST',
-      body,
-    },
-  );
+  return apiRequest<AdminApplicationDetailView>(`${basePath(scope)}/${applicationId}/note`, {
+    method: 'POST',
+    body,
+  });
 }

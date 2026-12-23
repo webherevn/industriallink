@@ -1,6 +1,7 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
   ApplicationStatus,
+  UserRole,
   type AdminApplicationCompanySummary,
   type AdminApplicationCounts,
   type AdminApplicationCskhLog,
@@ -9,6 +10,9 @@ import {
   type AdminApplicationListPage,
   type AdminApplicationListQuery,
   type AdminApplicationRecruiterContact,
+  type AdminApplicationSlaCompanyMetric,
+  type AdminApplicationSlaReport,
+  type AdminAutoSlaRunResult,
   type AdminRemindRecruiterRequest,
   type AdminRemindRecruiterResponse,
 } from '@industriallink/contracts';
@@ -208,18 +212,73 @@ export class AdminApplicationsService {
     private readonly email: EmailService,
   ) {}
 
-  async list(query: AdminApplicationListQuery = {}): Promise<AdminApplicationListPage> {
+  /** Trả về danh sách companyId mà Sales được phép xem; undefined = xem toàn bộ (SuperAdmin / SalesManager). */
+  async resolveAllowedCompanyIds(user: AuthenticatedUser): Promise<string[] | undefined> {
+    if (user.role === UserRole.SuperAdmin || user.role === UserRole.SalesManager) {
+      return undefined;
+    }
+    const leads = await this.prisma.crmLead.findMany({
+      where: { ownerUserId: user.id, companyId: { not: null } },
+      select: { companyId: true },
+    });
+    return [...new Set(leads.map((l) => l.companyId).filter(Boolean))] as string[];
+  }
+
+  private assertCompanyInScope(companyId: string, allowedCompanyIds?: string[]): void {
+    if (allowedCompanyIds !== undefined && !allowedCompanyIds.includes(companyId)) {
+      throw new ForbiddenException('Bạn chỉ có thể theo dõi và chăm sóc các công ty do mình phụ trách.');
+    }
+  }
+
+  async list(
+    query: AdminApplicationListQuery = {},
+    allowedCompanyIds?: string[],
+  ): Promise<AdminApplicationListPage> {
     const page = Math.max(1, query.page ?? 1);
     const limit = Math.min(Math.max(query.limit ?? 50, 1), 200);
+    if (allowedCompanyIds !== undefined && allowedCompanyIds.length === 0) {
+      return {
+        items: [],
+        total: 0,
+        page,
+        limit,
+        counts: {
+          total: 0,
+          applied: 0,
+          overdue24h: 0,
+          overdue72h: 0,
+          screening: 0,
+          interview: 0,
+          offer: 0,
+          hired: 0,
+          rejected: 0,
+          withdrawn: 0,
+          responseRatePct: 0,
+        },
+        companyBacklog: [],
+        companies: [],
+      };
+    }
+
     const skip = (page - 1) * limit;
     const now = new Date();
     const nowMs = now.getTime();
     const cutoff24h = new Date(nowMs - 24 * HOUR_MS);
     const cutoff72h = new Date(nowMs - 72 * HOUR_MS);
 
-    const where: Prisma.ApplicationWhereInput = { isDeleted: false };
+    const scopeWhere: Prisma.ApplicationWhereInput = {
+      isDeleted: false,
+      ...(allowedCompanyIds !== undefined ? { job: { companyId: { in: allowedCompanyIds } } } : {}),
+    };
+    const where: Prisma.ApplicationWhereInput = { ...scopeWhere };
     if (query.status) where.status = query.status;
-    if (query.companyId) where.job = { companyId: query.companyId };
+    if (query.companyId) {
+      if (allowedCompanyIds !== undefined && !allowedCompanyIds.includes(query.companyId)) {
+        where.job = { companyId: { in: [] } };
+      } else {
+        where.job = { companyId: query.companyId };
+      }
+    }
     if (query.jobId) where.jobId = query.jobId;
     if (query.days && query.days > 0) {
       where.createdAt = { gte: new Date(nowMs - query.days * 24 * HOUR_MS) };
@@ -267,31 +326,34 @@ export class AdminApplicationsService {
       this.prisma.application.count({ where }),
       this.prisma.application.groupBy({
         by: ['status'],
-        where: { isDeleted: false },
+        where: scopeWhere,
         _count: { _all: true },
       }),
       this.prisma.application.count({
         where: {
-          isDeleted: false,
+          ...scopeWhere,
           status: ApplicationStatus.Applied,
           createdAt: { lte: cutoff24h },
         },
       }),
       this.prisma.application.count({
         where: {
-          isDeleted: false,
+          ...scopeWhere,
           status: ApplicationStatus.Applied,
           createdAt: { lte: cutoff72h },
         },
       }),
       this.prisma.company.findMany({
-        where: { jobs: { some: { applications: { some: { isDeleted: false } } } } },
+        where: {
+          ...(allowedCompanyIds !== undefined ? { id: { in: allowedCompanyIds } } : {}),
+          jobs: { some: { applications: { some: { isDeleted: false } } } },
+        },
         select: { id: true, name: true },
         orderBy: { name: 'asc' },
         take: 500,
       }),
       this.prisma.application.findMany({
-        where: { isDeleted: false, status: ApplicationStatus.Applied },
+        where: { ...scopeWhere, status: ApplicationStatus.Applied },
         orderBy: { createdAt: 'asc' },
         take: 1000,
         select: {
@@ -505,7 +567,10 @@ export class AdminApplicationsService {
     };
   }
 
-  async getDetail(applicationId: string): Promise<AdminApplicationDetailView> {
+  async getDetail(
+    applicationId: string,
+    allowedCompanyIds?: string[],
+  ): Promise<AdminApplicationDetailView> {
     const row = await this.prisma.application.findFirst({
       where: { id: applicationId, isDeleted: false },
       select: {
@@ -534,6 +599,7 @@ export class AdminApplicationsService {
       },
     });
     if (!row) throw new NotFoundException('Không tìm thấy hồ sơ ứng tuyển');
+    this.assertCompanyInScope(row.job.company.id, allowedCompanyIds);
 
     const auditLogs = await this.prisma.auditLog.findMany({
       where: {
@@ -635,6 +701,7 @@ export class AdminApplicationsService {
     applicationId: string,
     input: AdminRemindRecruiterRequest,
     correlationId: string,
+    allowedCompanyIds?: string[],
   ): Promise<AdminRemindRecruiterResponse> {
     const app = await this.prisma.application.findFirst({
       where: { id: applicationId, isDeleted: false },
@@ -662,6 +729,7 @@ export class AdminApplicationsService {
       },
     });
     if (!app) throw new NotFoundException('Không tìm thấy hồ sơ ứng tuyển');
+    this.assertCompanyInScope(app.job.company.id, allowedCompanyIds);
 
     const members = app.job.company.members.map((m) => m.user);
     if (members.length === 0) {
@@ -752,11 +820,13 @@ export class AdminApplicationsService {
   }
 
   async remindCompanyBacklog(
-    admin: AuthenticatedUser,
+    admin: AuthenticatedUser | null,
     companyId: string,
     input: AdminRemindRecruiterRequest,
     correlationId: string,
+    allowedCompanyIds?: string[],
   ): Promise<AdminRemindRecruiterResponse> {
+    this.assertCompanyInScope(companyId, allowedCompanyIds);
     const company = await this.prisma.company.findFirst({
       where: { id: companyId, isDeleted: false },
       select: {
@@ -859,28 +929,29 @@ export class AdminApplicationsService {
     // Ghi log cho từng hồ sơ tồn để hiển thị trạng thái "Đã nhắc" ở cả 2 tab
     for (const app of pendingApps) {
       await this.audit.record({
-        tenantId: admin.tenantId,
-        actorId: admin.id,
+        tenantId: admin?.tenantId ?? company.tenantId,
+        actorId: admin?.id ?? null,
         action: AUDIT_REMIND_ACTION,
         entityType: 'application',
         entityId: app.id,
         after: {
           companyId: company.id,
           bulkCompanyRemind: true,
+          autoSla: !admin,
           recipients,
           notifiedUsers,
           emailsSent,
           emailsFailed,
           message:
             customMessage ??
-            `Đã gửi nhắc tổng hợp ${pendingApps.length} hồ sơ chờ duyệt cho ${company.name}`,
+            `${!admin ? '[Tự động SLA] ' : ''}Đã gửi nhắc tổng hợp ${pendingApps.length} hồ sơ chờ duyệt cho ${company.name}`,
         },
         correlationId,
       });
     }
 
     this.logger.log(
-      `SuperAdmin reminded company ${company.name} for ${pendingApps.length} pending apps: email=${emailsSent}/${recipients.length}`,
+      `${admin ? 'Admin/CRM' : 'Auto-SLA'} reminded company ${company.name} for ${pendingApps.length} pending apps: email=${emailsSent}/${recipients.length}`,
     );
 
     return {
@@ -897,15 +968,17 @@ export class AdminApplicationsService {
     applicationId: string,
     note: string,
     correlationId: string,
+    allowedCompanyIds?: string[],
   ): Promise<AdminApplicationDetailView> {
     const clean = note.trim();
     if (!clean) throw new BadRequestException('Nội dung ghi chú không được để trống');
 
     const exists = await this.prisma.application.findFirst({
       where: { id: applicationId, isDeleted: false },
-      select: { id: true, code: true },
+      select: { id: true, code: true, job: { select: { companyId: true } } },
     });
     if (!exists) throw new NotFoundException('Không tìm thấy hồ sơ ứng tuyển');
+    this.assertCompanyInScope(exists.job.companyId, allowedCompanyIds);
 
     await this.audit.record({
       tenantId: admin.tenantId,
@@ -917,7 +990,315 @@ export class AdminApplicationsService {
       correlationId,
     });
 
-    this.logger.log(`SuperAdmin added CSKH note on application ${exists.code}`);
-    return this.getDetail(exists.id);
+    this.logger.log(`Admin/CRM added CSKH note on application ${exists.code}`);
+    return this.getDetail(exists.id, allowedCompanyIds);
+  }
+
+  /**
+   * Báo cáo tốc độ phản hồi NTD (Recruiter Response SLA) trong N ngày gần nhất.
+   * Xếp hạng công ty trả phí đang bỏ quên CV lên đầu để CSKH ưu tiên giữ chân khách.
+   */
+  async getSlaReport(
+    days = 30,
+    allowedCompanyIds?: string[],
+  ): Promise<AdminApplicationSlaReport> {
+    const safeDays = Math.min(Math.max(Math.floor(days || 30), 1), 365);
+    if (allowedCompanyIds !== undefined && allowedCompanyIds.length === 0) {
+      return {
+        days: safeDays,
+        totalApplications: 0,
+        respondedApplications: 0,
+        responseRatePct: 0,
+        avgResponseHours: null,
+        paidCompaniesAtRisk: 0,
+        companies: [],
+      };
+    }
+
+    const nowMs = Date.now();
+    const since = new Date(nowMs - safeDays * 24 * HOUR_MS);
+
+    const apps = await this.prisma.application.findMany({
+      where: {
+        isDeleted: false,
+        status: { not: ApplicationStatus.Withdrawn },
+        createdAt: { gte: since },
+        ...(allowedCompanyIds !== undefined
+          ? { job: { companyId: { in: allowedCompanyIds } } }
+          : {}),
+      },
+      select: {
+        id: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
+        timeline: {
+          where: { type: 'status_changed' },
+          orderBy: { occurredAt: 'asc' },
+          take: 1,
+          select: { occurredAt: true },
+        },
+        job: {
+          select: {
+            company: {
+              select: {
+                id: true,
+                code: true,
+                name: true,
+                profile: true,
+                members: {
+                  select: { user: { select: { email: true } } },
+                  orderBy: { createdAt: 'asc' },
+                  take: 1,
+                },
+              },
+            },
+          },
+        },
+      },
+      take: 5000,
+    });
+
+    const companyIds = [...new Set(apps.map((a) => a.job.company.id))];
+    const appIds = apps.map((a) => a.id);
+
+    const [planRows, remindLogs] = await Promise.all([
+      companyIds.length
+        ? this.prisma.billingCompanyPlan.findMany({
+            where: { companyId: { in: companyIds } },
+            select: {
+              companyId: true,
+              isActive: true,
+              endsAt: true,
+              plan: { select: { code: true, name: true } },
+            },
+          })
+        : [],
+      appIds.length
+        ? this.prisma.auditLog.findMany({
+            where: {
+              entityType: 'application',
+              entityId: { in: appIds },
+              action: AUDIT_REMIND_ACTION,
+            },
+            orderBy: { createdAt: 'desc' },
+            select: { entityId: true, createdAt: true },
+          })
+        : [],
+    ]);
+
+    const planByCompany = new Map<string, { code: string; name: string; isPaid: boolean }>();
+    for (const row of planRows) {
+      const expired = row.endsAt ? row.endsAt.getTime() < nowMs : false;
+      const activePaid = row.isActive && !expired && row.plan.code !== 'KHAM_PHA';
+      if (activePaid) {
+        planByCompany.set(row.companyId, {
+          code: row.plan.code,
+          name: row.plan.name,
+          isPaid: true,
+        });
+      }
+    }
+
+    const lastRemindByApp = new Map<string, Date>();
+    for (const log of remindLogs) {
+      if (log.entityId && !lastRemindByApp.has(log.entityId)) {
+        lastRemindByApp.set(log.entityId, log.createdAt);
+      }
+    }
+
+    const byCompany = new Map<
+      string,
+      AdminApplicationSlaCompanyMetric & { _respHoursSum: number; _respHoursCount: number }
+    >();
+
+    let totalRespHoursSum = 0;
+    let totalRespHoursCount = 0;
+    let totalResponded = 0;
+
+    for (const a of apps) {
+      const c = a.job.company;
+      let entry = byCompany.get(c.id);
+      if (!entry) {
+        const plan = planByCompany.get(c.id) ?? {
+          code: 'KHAM_PHA',
+          name: 'Khám phá',
+          isPaid: false,
+        };
+        const contact = extractCompanyContact(c.profile, c.members[0]?.user.email ?? null);
+        entry = {
+          companyId: c.id,
+          companyCode: c.code,
+          companyName: c.name,
+          planCode: plan.code,
+          planName: plan.name,
+          isPaidPlan: plan.isPaid,
+          contactPhone: contact.phone,
+          contactEmail: contact.email,
+          totalApplications: 0,
+          respondedCount: 0,
+          pendingCount: 0,
+          overdue24hCount: 0,
+          overdue72hCount: 0,
+          responseRatePct: 0,
+          avgResponseHours: null,
+          paidChurnRisk: false,
+          lastRemindedAt: null,
+          _respHoursSum: 0,
+          _respHoursCount: 0,
+        };
+        byCompany.set(c.id, entry);
+      }
+
+      entry.totalApplications += 1;
+      const rem = lastRemindByApp.get(a.id);
+      if (rem && (!entry.lastRemindedAt || rem.toISOString() > entry.lastRemindedAt)) {
+        entry.lastRemindedAt = rem.toISOString();
+      }
+
+      if (a.status === ApplicationStatus.Applied) {
+        entry.pendingCount += 1;
+        const ageH = (nowMs - a.createdAt.getTime()) / HOUR_MS;
+        if (ageH >= 24) entry.overdue24hCount += 1;
+        if (ageH >= 72) entry.overdue72hCount += 1;
+      } else {
+        entry.respondedCount += 1;
+        totalResponded += 1;
+        const firstChangeAt = a.timeline[0]?.occurredAt ?? a.updatedAt;
+        const respH = Math.max(0, (firstChangeAt.getTime() - a.createdAt.getTime()) / HOUR_MS);
+        entry._respHoursSum += respH;
+        entry._respHoursCount += 1;
+        totalRespHoursSum += respH;
+        totalRespHoursCount += 1;
+      }
+    }
+
+    const companies: AdminApplicationSlaCompanyMetric[] = [...byCompany.values()]
+      .map(({ _respHoursSum, _respHoursCount, ...rest }) => {
+        const responseRatePct =
+          rest.totalApplications > 0
+            ? Math.round((rest.respondedCount / rest.totalApplications) * 100)
+            : 0;
+        const avgResponseHours =
+          _respHoursCount > 0 ? Math.round((_respHoursSum / _respHoursCount) * 10) / 10 : null;
+        const paidChurnRisk = rest.isPaidPlan && rest.overdue24hCount > 0;
+        return {
+          ...rest,
+          responseRatePct,
+          avgResponseHours,
+          paidChurnRisk,
+        };
+      })
+      .sort(
+        (a, b) =>
+          Number(b.paidChurnRisk) - Number(a.paidChurnRisk) ||
+          b.overdue72hCount - a.overdue72hCount ||
+          b.overdue24hCount - a.overdue24hCount ||
+          a.responseRatePct - b.responseRatePct,
+      );
+
+    return {
+      days: safeDays,
+      totalApplications: apps.length,
+      respondedApplications: totalResponded,
+      responseRatePct: apps.length > 0 ? Math.round((totalResponded / apps.length) * 100) : 0,
+      avgResponseHours:
+        totalRespHoursCount > 0
+          ? Math.round((totalRespHoursSum / totalRespHoursCount) * 10) / 10
+          : null,
+      paidCompaniesAtRisk: companies.filter((c) => c.paidChurnRisk).length,
+      companies,
+    };
+  }
+
+  /**
+   * Quét các công ty có hồ sơ applied quá 24h chưa xử lý và gửi 1 email tổng hợp/công ty.
+   * Tự động bỏ qua công ty đã được nhắc trong 24h gần nhất để chống spam.
+   */
+  async runAutoSlaReminders(
+    actor: AuthenticatedUser | null = null,
+    correlationId = 'auto-sla-cron',
+  ): Promise<AdminAutoSlaRunResult> {
+    const now = new Date();
+    const cutoff24h = new Date(now.getTime() - 24 * HOUR_MS);
+
+    const overdueApps = await this.prisma.application.findMany({
+      where: {
+        isDeleted: false,
+        status: ApplicationStatus.Applied,
+        createdAt: { lte: cutoff24h },
+      },
+      select: {
+        id: true,
+        job: { select: { companyId: true } },
+      },
+      take: 1000,
+    });
+
+    const appsByCompany = new Map<string, string[]>();
+    for (const a of overdueApps) {
+      const list = appsByCompany.get(a.job.companyId) ?? [];
+      list.push(a.id);
+      appsByCompany.set(a.job.companyId, list);
+    }
+
+    const recentReminds = overdueApps.length
+      ? await this.prisma.auditLog.findMany({
+          where: {
+            entityType: 'application',
+            entityId: { in: overdueApps.map((a) => a.id) },
+            action: AUDIT_REMIND_ACTION,
+            createdAt: { gte: cutoff24h },
+          },
+          select: { entityId: true },
+        })
+      : [];
+    const recentlyRemindedAppIds = new Set(
+      recentReminds.map((r) => r.entityId).filter(Boolean) as string[],
+    );
+
+    let remindedCompanies = 0;
+    let skippedRecentlyReminded = 0;
+    let totalPendingApps = 0;
+    let emailsSent = 0;
+    let notifiedUsers = 0;
+
+    for (const [companyId, appIds] of appsByCompany.entries()) {
+      const alreadyReminded = appIds.some((id) => recentlyRemindedAppIds.has(id));
+      if (alreadyReminded) {
+        skippedRecentlyReminded += 1;
+        continue;
+      }
+      try {
+        const res = await this.remindCompanyBacklog(
+          actor,
+          companyId,
+          { sendEmail: true, sendInApp: true },
+          correlationId,
+        );
+        remindedCompanies += 1;
+        totalPendingApps += appIds.length;
+        emailsSent += res.emailsSent;
+        notifiedUsers += res.notifiedUsers;
+      } catch (err) {
+        this.logger.warn(
+          `Auto-SLA bỏ qua company ${companyId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    this.logger.log(
+      `Auto-SLA hoàn tất: quét=${appsByCompany.size} công ty, đã nhắc=${remindedCompanies}, bỏ qua(<24h)=${skippedRecentlyReminded}, emails=${emailsSent}`,
+    );
+
+    return {
+      scannedCompanies: appsByCompany.size,
+      remindedCompanies,
+      skippedRecentlyReminded,
+      totalPendingApps,
+      emailsSent,
+      notifiedUsers,
+      executedAt: now.toISOString(),
+    };
   }
 }

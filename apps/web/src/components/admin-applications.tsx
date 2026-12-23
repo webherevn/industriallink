@@ -11,6 +11,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
   AlertTriangle,
+  BarChart3,
   BellRing,
   Building2,
   Check,
@@ -23,6 +24,7 @@ import {
   Phone,
   Search,
   Send,
+  Sparkles,
   UserCheck,
   Users,
   X,
@@ -34,8 +36,11 @@ import {
   addAdminApplicationCskhNote,
   fetchAdminApplicationDetail,
   fetchAdminApplications,
+  fetchAdminApplicationsSlaReport,
   remindAdminApplicationRecruiter,
   remindAdminCompanyBacklog,
+  runAdminAutoSlaReminders,
+  type ApplicationsPortalScope,
 } from '@/lib/admin-applications';
 import { ApiError } from '@/lib/api';
 
@@ -98,11 +103,16 @@ type RemindModalState =
   | { kind: 'application'; item: AdminApplicationListItem }
   | { kind: 'company'; company: AdminApplicationCompanySummary };
 
-export function AdminApplicationsClient() {
+export function AdminApplicationsClient({
+  scope = 'admin',
+}: {
+  scope?: ApplicationsPortalScope;
+} = {}) {
   const qc = useQueryClient();
   const searchParams = useSearchParams();
 
-  const [viewTab, setViewTab] = useState<'applications' | 'companies'>('applications');
+  const [viewTab, setViewTab] = useState<'applications' | 'companies' | 'sla'>('applications');
+  const [slaDays, setSlaDays] = useState<7 | 30 | 90>(30);
   const [sla, setSla] = useState<AdminApplicationSlaFilter>('all');
   const [status, setStatus] = useState<ApplicationStatus | ''>('');
   const [companyId, setCompanyId] = useState(() => searchParams.get('companyId') ?? '');
@@ -151,14 +161,37 @@ export function AdminApplicationsClient() {
   );
 
   const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ['admin-applications', query],
-    queryFn: () => fetchAdminApplications(query),
+    queryKey: ['admin-applications', scope, query],
+    queryFn: () => fetchAdminApplications(query, scope),
+  });
+
+  const slaReportQuery = useQuery({
+    queryKey: ['admin-applications-sla', scope, slaDays],
+    queryFn: () => fetchAdminApplicationsSlaReport(slaDays, scope),
+    enabled: viewTab === 'sla',
   });
 
   const detailQuery = useQuery({
-    queryKey: ['admin-application-detail', detailAppId],
-    queryFn: () => fetchAdminApplicationDetail(detailAppId!),
+    queryKey: ['admin-application-detail', scope, detailAppId],
+    queryFn: () => fetchAdminApplicationDetail(detailAppId!, scope),
     enabled: Boolean(detailAppId),
+  });
+
+  const autoSlaMutation = useMutation({
+    mutationFn: () => runAdminAutoSlaReminders(),
+    onSuccess: async (res) => {
+      setError(null);
+      setNotice(
+        res.remindedCompanies > 0
+          ? `Quét SLA hoàn tất: đã gửi nhắc ${res.remindedCompanies}/${res.scannedCompanies} công ty (${res.emailsSent} email, ${res.notifiedUsers} thông báo in-app; bỏ qua ${res.skippedRecentlyReminded} công ty vừa nhắc < 24h).`
+          : `Quét SLA hoàn tất: ${res.scannedCompanies} công ty có CV quá 24h, trong đó ${res.skippedRecentlyReminded} công ty đã được nhắc trong 24h qua (không gửi trùng).`,
+      );
+      await qc.invalidateQueries({ queryKey: ['admin-applications'] });
+      await qc.invalidateQueries({ queryKey: ['admin-applications-sla'] });
+    },
+    onError: (err) => {
+      setError(err instanceof ApiError ? err.message : 'Không chạy được quét nhắc SLA tự động');
+    },
   });
 
   const remindAppMutation = useMutation({
@@ -168,11 +201,15 @@ export function AdminApplicationsClient() {
       sendEmail: boolean;
       sendInApp: boolean;
     }) =>
-      remindAdminApplicationRecruiter(vars.applicationId, {
-        message: vars.message,
-        sendEmail: vars.sendEmail,
-        sendInApp: vars.sendInApp,
-      }),
+      remindAdminApplicationRecruiter(
+        vars.applicationId,
+        {
+          message: vars.message,
+          sendEmail: vars.sendEmail,
+          sendInApp: vars.sendInApp,
+        },
+        scope,
+      ),
     onSuccess: async (res) => {
       setRemindTarget(null);
       setRemindMessage('');
@@ -181,8 +218,9 @@ export function AdminApplicationsClient() {
       setNotice(msg);
       if (detailAppId) setDrawerNotice(msg);
       await qc.invalidateQueries({ queryKey: ['admin-applications'] });
+      await qc.invalidateQueries({ queryKey: ['admin-applications-sla'] });
       if (detailAppId) {
-        await qc.invalidateQueries({ queryKey: ['admin-application-detail', detailAppId] });
+        await qc.invalidateQueries({ queryKey: ['admin-application-detail', scope, detailAppId] });
       }
     },
     onError: (err) => {
@@ -197,11 +235,15 @@ export function AdminApplicationsClient() {
       sendEmail: boolean;
       sendInApp: boolean;
     }) =>
-      remindAdminCompanyBacklog(vars.companyId, {
-        message: vars.message,
-        sendEmail: vars.sendEmail,
-        sendInApp: vars.sendInApp,
-      }),
+      remindAdminCompanyBacklog(
+        vars.companyId,
+        {
+          message: vars.message,
+          sendEmail: vars.sendEmail,
+          sendInApp: vars.sendInApp,
+        },
+        scope,
+      ),
     onSuccess: async (res) => {
       setRemindTarget(null);
       setRemindMessage('');
@@ -210,6 +252,7 @@ export function AdminApplicationsClient() {
         `Đã gửi nhắc tổng hợp tới NTD (${res.emailsSent} email, ${res.notifiedUsers} thông báo in-app).`,
       );
       await qc.invalidateQueries({ queryKey: ['admin-applications'] });
+      await qc.invalidateQueries({ queryKey: ['admin-applications-sla'] });
     },
     onError: (err) => {
       setRemindError(err instanceof ApiError ? err.message : 'Không gửi được nhắc nhở tới công ty');
@@ -218,12 +261,12 @@ export function AdminApplicationsClient() {
 
   const noteMutation = useMutation({
     mutationFn: (vars: { applicationId: string; note: string }) =>
-      addAdminApplicationCskhNote(vars.applicationId, { note: vars.note }),
+      addAdminApplicationCskhNote(vars.applicationId, { note: vars.note }, scope),
     onSuccess: async (updated) => {
       setNoteInput('');
       setDrawerError(null);
       setDrawerNotice('Đã lưu ghi chú CSKH nội bộ.');
-      qc.setQueryData(['admin-application-detail', updated.id], updated);
+      qc.setQueryData(['admin-application-detail', scope, updated.id], updated);
       await qc.invalidateQueries({ queryKey: ['admin-applications'] });
     },
     onError: (err) => {
@@ -330,21 +373,40 @@ export function AdminApplicationsClient() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#E8872A]">
-            Nền tảng · CSKH &amp; Điều phối tuyển dụng
+            {scope === 'crm'
+              ? 'CRM Chăm sóc khách hàng · Theo dõi ứng viên'
+              : 'Nền tảng · CSKH & Điều phối tuyển dụng'}
           </p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#072348]">
             Hồ sơ ứng tuyển
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Theo dõi ứng viên nộp vào các công ty, phát hiện NTD bỏ quên CV và gửi nhắc nhở trực tiếp.
+            {scope === 'crm'
+              ? 'Theo dõi ứng viên nộp vào các doanh nghiệp bạn phụ trách để kịp thời nhắc NTD duyệt hồ sơ.'
+              : 'Theo dõi ứng viên nộp vào các công ty, phát hiện NTD bỏ quên CV và tự động nhắc SLA lúc 09:30 hằng ngày.'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {scope === 'admin' ? (
+            <button
+              type="button"
+              onClick={() => autoSlaMutation.mutate()}
+              disabled={autoSlaMutation.isPending}
+              title="Quét toàn bộ công ty có CV quá 24h chưa duyệt và gửi 1 email tổng hợp/công ty (tự bỏ qua nếu đã nhắc < 24h)"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#E8872A] px-3.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#d6781f] disabled:opacity-50"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {autoSlaMutation.isPending ? 'Đang quét SLA…' : 'Chạy nhắc SLA tự động'}
+            </button>
+          ) : null}
           <Button
             type="button"
             variant="outline"
-            onClick={() => void refetch()}
-            disabled={isFetching}
+            onClick={() => {
+              void refetch();
+              if (viewTab === 'sla') void slaReportQuery.refetch();
+            }}
+            disabled={isFetching || slaReportQuery.isFetching}
           >
             Làm mới
           </Button>
@@ -513,6 +575,19 @@ export function AdminApplicationsClient() {
           >
             <Building2 className="h-3.5 w-3.5" />
             NTD cần thúc giục ({companyBacklog.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewTab('sla')}
+            className={clsx(
+              'inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition',
+              viewTab === 'sla'
+                ? 'bg-[#0B468C] text-white shadow-sm'
+                : 'text-slate-600 hover:text-[#072348]',
+            )}
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+            Báo cáo SLA phản hồi NTD
           </button>
         </div>
 
@@ -826,7 +901,7 @@ export function AdminApplicationsClient() {
             ) : null}
           </div>
         </>
-      ) : (
+      ) : viewTab === 'companies' ? (
         /* TAB 2: GOM NHÓM THEO CÔNG TY CÓ CV TỒN */
         <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
           <div className="overflow-x-auto">
@@ -967,6 +1042,270 @@ export function AdminApplicationsClient() {
                 )}
               </tbody>
             </table>
+          </div>
+        </div>
+      ) : (
+        /* TAB 3: BÁO CÁO TỐC ĐỘ PHẢN HỒI NTD (SLA) */
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-3.5">
+            <div>
+              <p className="text-xs font-bold text-[#072348]">
+                Đo tốc độ phản hồi NTD &amp; cảnh báo công ty trả phí bỏ quên CV
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Ưu tiên xếp lên đầu các công ty đang dùng gói trả phí nhưng có hồ sơ quá 24h chưa xử lý.
+              </p>
+            </div>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+              {([7, 30, 90] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setSlaDays(d)}
+                  className={clsx(
+                    'rounded-md px-3 py-1.5 font-semibold transition',
+                    slaDays === d ? 'bg-[#072348] text-white' : 'text-slate-600 hover:text-[#072348]',
+                  )}
+                >
+                  {d} ngày
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+              <p className="text-[11px] font-semibold uppercase text-slate-400">
+                Tốc độ phản hồi TB
+              </p>
+              <p className="mt-1 text-2xl font-bold text-[#072348]">
+                {slaReportQuery.data?.avgResponseHours != null
+                  ? `${slaReportQuery.data.avgResponseHours} giờ`
+                  : '—'}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">Mục tiêu chuẩn: &lt; 24 giờ</p>
+            </div>
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+              <p className="text-[11px] font-semibold uppercase text-slate-400">
+                Tỷ lệ phản hồi NTD
+              </p>
+              <p className="mt-1 text-2xl font-bold text-emerald-700">
+                {slaReportQuery.data?.responseRatePct ?? 0}%
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                {slaReportQuery.data?.respondedApplications ?? 0} /{' '}
+                {slaReportQuery.data?.totalApplications ?? 0} hồ sơ
+              </p>
+            </div>
+            <div className="rounded-2xl border border-rose-200 bg-rose-50/50 p-4">
+              <p className="text-[11px] font-semibold uppercase text-rose-600">
+                Khách trả phí bỏ quên CV
+              </p>
+              <p className="mt-1 text-2xl font-bold text-rose-700">
+                {slaReportQuery.data?.paidCompaniesAtRisk ?? 0}
+              </p>
+              <p className="mt-0.5 text-[11px] text-rose-700/80">
+                Cần CSKH gọi chăm sóc ưu tiên
+              </p>
+            </div>
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+              <p className="text-[11px] font-semibold uppercase text-slate-400">
+                Công ty có ứng viên
+              </p>
+              <p className="mt-1 text-2xl font-bold text-[#0B468C]">
+                {slaReportQuery.data?.companies.length ?? 0}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">Trong {slaDays} ngày qua</p>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[920px] text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Công ty &amp; Gói dịch vụ</th>
+                    <th className="px-4 py-3">Tỷ lệ phản hồi</th>
+                    <th className="px-4 py-3">Tốc độ TB</th>
+                    <th className="px-4 py-3">CV tồn đọng</th>
+                    <th className="px-4 py-3">Liên hệ NTD</th>
+                    <th className="px-4 py-3 text-right">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {slaReportQuery.isLoading ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
+                        Đang tổng hợp báo cáo SLA phản hồi NTD…
+                      </td>
+                    </tr>
+                  ) : (slaReportQuery.data?.companies.length ?? 0) === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
+                        Chưa có dữ liệu hồ sơ trong {slaDays} ngày qua.
+                      </td>
+                    </tr>
+                  ) : (
+                    slaReportQuery.data!.companies.map((c) => (
+                      <tr
+                        key={c.companyId}
+                        className={clsx(
+                          'transition hover:bg-slate-50/70',
+                          c.paidChurnRisk && 'bg-rose-50/30',
+                        )}
+                      >
+                        <td className="px-4 py-3.5 align-top">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-bold text-[#072348]">{c.companyName}</p>
+                            <span
+                              className={clsx(
+                                'rounded px-1.5 py-0.5 text-[10px] font-semibold',
+                                c.isPaidPlan
+                                  ? 'bg-[#072348] text-white'
+                                  : 'bg-slate-100 text-slate-600',
+                              )}
+                            >
+                              {c.planName}
+                            </span>
+                            {c.paidChurnRisk ? (
+                              <span className="inline-flex items-center gap-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                <AlertTriangle className="h-3 w-3" /> Rủi ro mất khách trả phí
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-slate-400">{c.companyCode}</p>
+                        </td>
+
+                        <td className="px-4 py-3.5 align-top">
+                          <p className="font-bold text-slate-800">
+                            {c.responseRatePct}%{' '}
+                            <span className="font-normal text-slate-500">
+                              ({c.respondedCount}/{c.totalApplications})
+                            </span>
+                          </p>
+                          <div className="mt-1 h-1.5 w-28 overflow-hidden rounded-full bg-slate-100">
+                            <div
+                              className={clsx(
+                                'h-full rounded-full',
+                                c.responseRatePct >= 80
+                                  ? 'bg-emerald-500'
+                                  : c.responseRatePct >= 40
+                                    ? 'bg-amber-500'
+                                    : 'bg-rose-500',
+                              )}
+                              style={{ width: `${c.responseRatePct}%` }}
+                            />
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3.5 align-top">
+                          {c.avgResponseHours != null ? (
+                            <span
+                              className={clsx(
+                                'inline-flex rounded px-2 py-0.5 font-semibold',
+                                c.avgResponseHours <= 24
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : c.avgResponseHours <= 72
+                                    ? 'bg-amber-50 text-amber-800'
+                                    : 'bg-rose-50 text-rose-700',
+                              )}
+                            >
+                              {c.avgResponseHours} giờ
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">Chưa phản hồi</span>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3.5 align-top">
+                          <p className="font-semibold text-slate-800">{c.pendingCount} chờ duyệt</p>
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {c.overdue72hCount > 0 ? (
+                              <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                                {c.overdue72hCount} quá 72h
+                              </span>
+                            ) : null}
+                            {c.overdue24hCount > 0 ? (
+                              <span className="rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-orange-700">
+                                {c.overdue24hCount} quá 24h
+                              </span>
+                            ) : null}
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3.5 align-top">
+                          {c.contactPhone ? (
+                            <button
+                              type="button"
+                              onClick={() => copyText(c.contactPhone!, `sla-p-${c.companyId}`)}
+                              className="inline-flex items-center gap-1 font-semibold text-slate-700 hover:text-[#E8872A]"
+                            >
+                              <Phone className="h-3 w-3" /> {c.contactPhone}
+                              {copiedKey === `sla-p-${c.companyId}` ? (
+                                <Check className="h-3 w-3 text-emerald-600" />
+                              ) : (
+                                <Copy className="h-2.5 w-2.5 text-slate-400" />
+                              )}
+                            </button>
+                          ) : null}
+                          {c.contactEmail ? (
+                            <p className="mt-0.5 text-[11px] text-slate-500">{c.contactEmail}</p>
+                          ) : null}
+                        </td>
+
+                        <td className="px-4 py-3.5 text-right align-top">
+                          <div className="inline-flex flex-wrap justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCompanyId(c.companyId);
+                                setSla('all');
+                                setStatus('');
+                                setPage(1);
+                                setViewTab('applications');
+                              }}
+                              className="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#072348]"
+                            >
+                              Xem CV
+                            </button>
+                            {c.pendingCount > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openRemindModal({
+                                    kind: 'company',
+                                    company: {
+                                      companyId: c.companyId,
+                                      companyCode: c.companyCode,
+                                      companyName: c.companyName,
+                                      contactPhone: c.contactPhone,
+                                      contactEmail: c.contactEmail,
+                                      contacts: [],
+                                      pendingCount: c.pendingCount,
+                                      overdue24hCount: c.overdue24hCount,
+                                      overdue72hCount: c.overdue72hCount,
+                                      totalApplications: c.totalApplications,
+                                      oldestPendingAt: null,
+                                      oldestPendingHours: 0,
+                                      lastRemindedAt: c.lastRemindedAt,
+                                      reminderCount: 0,
+                                      sampleJobs: [],
+                                    },
+                                  })
+                                }
+                                className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#E8872A] px-2.5 text-xs font-semibold text-white hover:bg-[#d6781f]"
+                              >
+                                <BellRing className="h-3.5 w-3.5" /> Nhắc NTD
+                              </button>
+                            ) : null}
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

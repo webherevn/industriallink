@@ -22,7 +22,9 @@ import { OnboardingService } from './onboarding.service';
 import { AdminJobsController } from './admin-jobs/admin-jobs.controller';
 import { AdminJobsService } from './admin-jobs/admin-jobs.service';
 import { AdminApplicationsController } from './admin-applications/admin-applications.controller';
+import { AdminApplicationsCronService } from './admin-applications/admin-applications-cron.service';
 import { AdminApplicationsService } from './admin-applications/admin-applications.service';
+import { CrmApplicationsController } from './admin-applications/crm-applications.controller';
 import { AdminReportsController } from './admin-reports/admin-reports.controller';
 import { AdminReportsService } from './admin-reports/admin-reports.service';
 import { JobModerationController } from './moderation/job-moderation.controller';
@@ -36,6 +38,7 @@ import { jobModerationQueueProvider } from './moderation/job-moderation.queue';
     JobController,
     AdminJobsController,
     AdminApplicationsController,
+    CrmApplicationsController,
     AdminReportsController,
     JobModerationController,
     ApplicationController,
@@ -49,6 +52,7 @@ import { jobModerationQueueProvider } from './moderation/job-moderation.queue';
     JobExpiryService,
     AdminJobsService,
     AdminApplicationsService,
+    AdminApplicationsCronService,
     AdminReportsService,
     JobModerationService,
     JobModerationWorker,

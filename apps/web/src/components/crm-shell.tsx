@@ -29,6 +29,7 @@ import {
   Receipt,
   Scale,
   ShoppingBag,
+  UserCheck,
   UserPlus,
   UserRound,
   Users,
@@ -64,6 +65,7 @@ const NAV = [
   {
     title: 'Chăm sóc',
     items: [
+      { href: '/crm/applications', label: 'Hồ sơ ứng tuyển', icon: UserCheck },
       { href: '/crm/sourcing-outreach', label: 'Săn nhân sự', icon: Crosshair },
       { href: '/crm/activities', label: 'Nhật ký', icon: NotebookPen },
       { href: '/crm/chat', label: 'Chat', icon: MessageCircle },

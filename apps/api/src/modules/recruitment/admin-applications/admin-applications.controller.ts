@@ -69,6 +69,25 @@ export class AdminApplicationsController {
     });
   }
 
+  @Get('sla-report')
+  @ApiOperation({ summary: 'Báo cáo tốc độ phản hồi NTD & cảnh báo công ty trả phí bỏ quên CV' })
+  @ApiQuery({ name: 'days', required: false })
+  slaReport(@Query('days') days?: string) {
+    const parsedDays = days ? Number(days) : 30;
+    return this.adminApps.getSlaReport(
+      Number.isFinite(parsedDays) && parsedDays > 0 ? Math.floor(parsedDays) : 30,
+    );
+  }
+
+  @Post('auto-sla-remind')
+  @ApiOperation({ summary: 'Chạy quét & gửi nhắc tổng hợp tự động cho các NTD có CV quá 24h chưa duyệt' })
+  runAutoSla(
+    @CurrentUser() user: AuthenticatedUser,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.adminApps.runAutoSlaReminders(user, correlationId);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Chi tiết hồ sơ ứng tuyển, liên hệ NTD & nhật ký CSKH' })
   detail(@Param('id') id: string) {
