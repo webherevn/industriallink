@@ -14,6 +14,7 @@ import {
 } from '@industriallink/contracts';
 import type { Prisma } from '@prisma/client';
 import { createDomainEvent } from '../../../shared/domain/domain-event';
+import { isVnDeadlineStillOpen, toVnCalendarDate } from '../../../shared/domain/vn-date.util';
 import { AppEventBus } from '../../../shared/events/event-bus';
 import { AuditService } from '../../../shared/infrastructure/audit.service';
 import { PrismaService } from '../../../shared/infrastructure/prisma/prisma.service';
@@ -103,7 +104,7 @@ export class AdminJobsService {
           ? [{ applications: { _count: 'desc' } }, { createdAt: 'desc' }]
           : query.sort === 'applicants_asc'
             ? [{ applications: { _count: 'asc' } }, { createdAt: 'desc' }]
-            : [{ createdAt: 'desc' }];
+            : [{ publishedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }];
 
     const [rows, total, statusGroups, modGroups, companies] = await Promise.all([
       this.prisma.job.findMany({
@@ -300,6 +301,8 @@ export class AdminJobsService {
       select: {
         id: true,
         code: true,
+        status: true,
+        moderationStatus: true,
         deadline: true,
         publishedAt: true,
         jobPackageId: true,
@@ -309,14 +312,32 @@ export class AdminJobsService {
     if (!existing) throw new NotFoundException('Không tìm thấy tin tuyển dụng');
 
     const now = new Date();
+    const canPublish = APPROVED.has(existing.moderationStatus) || Boolean(existing.publishedAt);
+    if (existing.status === JobStatus.Draft && !canPublish) {
+      throw new BadRequestException(
+        'Tin đang ở trạng thái Nháp / chưa duyệt — cần duyệt tin trước khi Đẩy Top hoặc Gia hạn.',
+      );
+    }
+
+    const hasExtend = Boolean(input.extendDays && input.extendDays > 0);
+    const currentlyOpen = isVnDeadlineStillOpen(existing.deadline, now);
+    if (input.boostTop && !hasExtend && existing.deadline && !currentlyOpen) {
+      throw new BadRequestException(
+        'Tin đã hết hạn nộp hồ sơ — vui lòng nhập thêm số ngày gia hạn để tin hiển thị lại lên đầu danh sách.',
+      );
+    }
+
     const jobUpdate: Prisma.JobUpdateInput = { updatedBy: admin.id };
     if (input.boostTop) {
       jobUpdate.publishedAt = now;
     }
-    if (input.extendDays && input.extendDays > 0) {
+    if (hasExtend && input.extendDays) {
       const ms = input.extendDays * 86_400_000;
+      const todayVn = toVnCalendarDate(now);
       const baseDeadline =
-        existing.deadline && existing.deadline.getTime() > now.getTime() ? existing.deadline : now;
+        existing.deadline && existing.deadline.getTime() > todayVn.getTime()
+          ? existing.deadline
+          : todayVn;
       jobUpdate.deadline = new Date(baseDeadline.getTime() + ms);
 
       if (existing.jobPackage) {
@@ -334,7 +355,22 @@ export class AdminJobsService {
       }
     }
 
+    const shouldReopen =
+      canPublish &&
+      (existing.status === JobStatus.Closed || existing.status === JobStatus.Paused) &&
+      (hasExtend || currentlyOpen);
+    if (shouldReopen) {
+      jobUpdate.status = JobStatus.Published;
+      jobUpdate.pausedAt = null;
+      if (!jobUpdate.publishedAt && !existing.publishedAt) {
+        jobUpdate.publishedAt = now;
+      }
+    }
+
     await this.prisma.job.update({ where: { id: existing.id }, data: jobUpdate });
+    if (shouldReopen) {
+      await this.jobs.applyPublishSideEffects(existing.id, correlationId);
+    }
     await this.audit.record({
       tenantId: admin.tenantId,
       actorId: admin.id,
@@ -344,12 +380,13 @@ export class AdminJobsService {
       after: {
         boostTop: Boolean(input.boostTop),
         extendDays: input.extendDays ?? null,
+        reopened: shouldReopen,
         note: input.note?.trim() || null,
       },
       correlationId,
     });
     this.logger.log(
-      `SuperAdmin boostOrExtend job ${existing.code} (boost=${Boolean(input.boostTop)}, +${input.extendDays ?? 0}d)`,
+      `SuperAdmin boostOrExtend job ${existing.code} (boost=${Boolean(input.boostTop)}, +${input.extendDays ?? 0}d, reopened=${shouldReopen})`,
     );
     return this.getDetail(existing.id);
   }

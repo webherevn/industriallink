@@ -143,6 +143,19 @@ function formatDateShort(iso: string | null): string {
   return d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
+function formatDateTimeShort(iso: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+}
+
 function formatSalaryBrief(min: number | null, max: number | null): string {
   if (min && max) return `${min}–${max} triệu`;
   if (min) return `Từ ${min} triệu`;
@@ -171,6 +184,7 @@ export function AdminJobsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [drawerError, setDrawerError] = useState<string | null>(null);
+  const [drawerNotice, setDrawerNotice] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
 
   // Selection for Bulk Actions
@@ -192,7 +206,7 @@ export function AdminJobsPage() {
     note: string;
   } | null>(null);
   const [boostTop, setBoostTop] = useState(true);
-  const [extendDays, setExtendDays] = useState('7');
+  const [extendDays, setExtendDays] = useState('');
   const [boostNote, setBoostNote] = useState('');
   const [pendingAction, setPendingAction] = useState<{
     item: AdminJobListItem;
@@ -300,29 +314,45 @@ export function AdminJobsPage() {
     },
   });
 
-  const parsedExtendDays = extendDays.trim() ? Math.floor(Number(extendDays)) : 0;
+  const rawExtendTrim = extendDays.trim();
+  const parsedExtendDays = rawExtendTrim ? Number(rawExtendTrim) : 0;
+  const extendDaysInvalid =
+    rawExtendTrim !== '' &&
+    (!Number.isInteger(parsedExtendDays) || parsedExtendDays < 0 || parsedExtendDays > 90);
   const validExtendDays =
-    Number.isFinite(parsedExtendDays) && parsedExtendDays >= 1 && parsedExtendDays <= 90
+    !extendDaysInvalid && parsedExtendDays >= 1 && parsedExtendDays <= 90
       ? parsedExtendDays
       : undefined;
 
   const boostMutation = useMutation({
-    mutationFn: (vars: { jobId: string }) =>
+    mutationFn: (vars: {
+      jobId: string;
+      boostTop: boolean;
+      extendDays?: number;
+      note?: string;
+    }) =>
       boostAdminJob(vars.jobId, {
-        boostTop,
-        extendDays: validExtendDays,
-        note: boostNote.trim() || undefined,
+        boostTop: vars.boostTop,
+        ...(vars.extendDays ? { extendDays: vars.extendDays } : {}),
+        ...(vars.note ? { note: vars.note } : {}),
       }),
-    onSuccess: async () => {
+    onSuccess: async (updated, vars) => {
       setError(null);
       setDrawerError(null);
       setDrawerMode('view');
       setBoostNote('');
-      setNotice('Đã cập nhật Đẩy Top / Gia hạn hiển thị cho tin tuyển dụng.');
+      setExtendDays('');
+      const parts: string[] = [];
+      if (vars.boostTop) parts.push('Đẩy Top lên đầu danh sách');
+      if (vars.extendDays) parts.push(`gia hạn thêm ${vars.extendDays} ngày`);
+      const msg = `Đã áp dụng ${parts.join(' & ')} cho tin ${updated.code}.`;
+      setDrawerNotice(msg);
+      setNotice(msg);
+      qc.setQueryData(['admin-job-detail', updated.id], updated);
       await qc.invalidateQueries({ queryKey: ['admin-jobs'] });
-      if (detailJobId) await qc.invalidateQueries({ queryKey: ['admin-job-detail', detailJobId] });
     },
     onError: (err) => {
+      setDrawerNotice(null);
       const msg = err instanceof ApiError ? err.message : 'Không thể Đẩy Top / Gia hạn tin';
       setDrawerError(msg);
     },
@@ -349,9 +379,15 @@ export function AdminJobsPage() {
 
   function openDetail(jobId: string, mode: 'view' | 'edit' | 'boost' = 'view') {
     setDrawerError(null);
+    setDrawerNotice(null);
     setDetailJobId(jobId);
     setDrawerMode(mode);
     setEditDraft(null);
+    if (mode === 'boost') {
+      setBoostTop(true);
+      setExtendDays('');
+      setBoostNote('');
+    }
   }
 
   function startQuickEdit(detail: AdminJobDetailView) {
@@ -1017,6 +1053,10 @@ export function AdminJobsPage() {
                       type="button"
                       onClick={() => {
                         setDrawerError(null);
+                        setDrawerNotice(null);
+                        setBoostTop(true);
+                        setExtendDays('');
+                        setBoostNote('');
                         setDrawerMode('boost');
                       }}
                       className={clsx(
@@ -1029,6 +1069,19 @@ export function AdminJobsPage() {
                       <Rocket className="h-3.5 w-3.5" /> Đẩy Top / Gia hạn
                     </button>
                   </div>
+
+                  {drawerNotice ? (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                      <span>{drawerNotice}</span>
+                      <button
+                        type="button"
+                        onClick={() => setDrawerNotice(null)}
+                        className="shrink-0 font-semibold text-emerald-700 hover:underline"
+                      >
+                        Đóng
+                      </button>
+                    </div>
+                  ) : null}
 
                   {drawerError ? (
                     <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
@@ -1145,13 +1198,52 @@ export function AdminJobsPage() {
                     </form>
                   ) : drawerMode === 'boost' ? (
                     <form
+                      noValidate
                       className="space-y-4 rounded-2xl border border-[#FFD0A3] bg-[#FFF8F1]/60 p-4"
                       onSubmit={(e) => {
                         e.preventDefault();
-                        boostMutation.mutate({ jobId: detailQuery.data!.id });
+                        setDrawerError(null);
+                        setDrawerNotice(null);
+                        if (extendDaysInvalid) {
+                          setDrawerError('Số ngày gia hạn phải là số nguyên từ 1 đến 90 (hoặc để trống).');
+                          return;
+                        }
+                        if (!boostTop && !validExtendDays) {
+                          setDrawerError('Cần chọn Đẩy Top hoặc nhập số ngày gia hạn thêm (1–90 ngày).');
+                          return;
+                        }
+                        boostMutation.mutate({
+                          jobId: detailQuery.data!.id,
+                          boostTop,
+                          extendDays: validExtendDays,
+                          note: boostNote.trim() || undefined,
+                        });
                       }}
                     >
-                      <label className="flex items-start gap-2.5 text-xs font-semibold text-[#072348]">
+                      <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-[#FFD0A3]/70 bg-white/90 p-3 text-xs sm:grid-cols-3">
+                        <div>
+                          <p className="text-[11px] text-slate-400">Đăng / Đẩy Top gần nhất</p>
+                          <p className="mt-0.5 font-semibold text-[#072348]">
+                            {formatDateTimeShort(detailQuery.data.publishedAt)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] text-slate-400">Hạn nộp hồ sơ</p>
+                          <p className="mt-0.5 font-semibold text-slate-800">
+                            {formatDateShort(detailQuery.data.deadline)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] text-slate-400">Hạn gói tin</p>
+                          <p className="mt-0.5 font-semibold text-slate-800">
+                            {detailQuery.data.packageExpiresAt
+                              ? formatDateShort(detailQuery.data.packageExpiresAt)
+                              : 'Không giới hạn'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <label className="flex cursor-pointer items-start gap-2.5 text-xs font-semibold text-[#072348]">
                         <input
                           type="checkbox"
                           checked={boostTop}
@@ -1165,18 +1257,51 @@ export function AdminJobsPage() {
                           </span>
                         </span>
                       </label>
-                      <label className="block text-xs font-semibold text-[#072348]">
-                        Cộng thêm ngày hiển thị &amp; hạn nộp (1–90 ngày, bỏ trống nếu chỉ Đẩy Top)
-                        <Input
-                          type="number"
-                          min={0}
-                          max={90}
-                          className="mt-1 bg-white"
-                          value={extendDays}
-                          onChange={(e) => setExtendDays(e.target.value)}
-                          placeholder="VD: 7, 14, 30"
-                        />
-                      </label>
+
+                      <div className="space-y-2">
+                        <label className="block text-xs font-semibold text-[#072348]">
+                          Cộng thêm ngày hiển thị &amp; hạn nộp (1–90 ngày, bỏ trống nếu chỉ Đẩy Top)
+                          <Input
+                            type="number"
+                            min={0}
+                            max={90}
+                            step={1}
+                            className="mt-1 bg-white"
+                            value={extendDays}
+                            onChange={(e) => {
+                              setDrawerError(null);
+                              setExtendDays(e.target.value);
+                            }}
+                            placeholder="Để trống nếu chỉ Đẩy Top, hoặc nhập 7, 14, 30..."
+                          />
+                        </label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {[
+                            { label: 'Không gia hạn', value: '' },
+                            { label: '+7 ngày', value: '7' },
+                            { label: '+14 ngày', value: '14' },
+                            { label: '+30 ngày', value: '30' },
+                          ].map((opt) => (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              onClick={() => {
+                                setDrawerError(null);
+                                setExtendDays(opt.value);
+                              }}
+                              className={clsx(
+                                'rounded-full border px-2.5 py-1 text-[11px] font-semibold transition',
+                                extendDays === opt.value
+                                  ? 'border-[#E8872A] bg-[#E8872A] text-white'
+                                  : 'border-slate-200 bg-white text-slate-600 hover:border-[#FFD0A3] hover:text-[#B85D0B]',
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
                       <label className="block text-xs font-semibold text-[#072348]">
                         Ghi chú Audit (tuỳ chọn)
                         <Input
@@ -1192,7 +1317,11 @@ export function AdminJobsPage() {
                         </Button>
                         <button
                           type="submit"
-                          disabled={boostMutation.isPending || (!boostTop && !validExtendDays)}
+                          disabled={
+                            boostMutation.isPending ||
+                            extendDaysInvalid ||
+                            (!boostTop && !validExtendDays)
+                          }
                           className="inline-flex items-center gap-1.5 rounded-xl bg-[#E8872A] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#d6781f] disabled:opacity-50"
                         >
                           <Rocket className="h-3.5 w-3.5" />
@@ -1228,15 +1357,21 @@ export function AdminJobsPage() {
                           </p>
                         </div>
                         <div>
-                          <p className="text-slate-400">Hiệu quả</p>
+                          <p className="text-slate-400">Đăng / Đẩy Top</p>
                           <p className="mt-0.5 font-semibold text-slate-800">
-                            {detailQuery.data.applicantCount} ứng viên · {detailQuery.data.viewCount} lượt xem
+                            {formatDateTimeShort(detailQuery.data.publishedAt)}
                           </p>
                         </div>
                         <div>
                           <p className="text-slate-400">Hạn nộp</p>
                           <p className="mt-0.5 font-semibold text-slate-800">
                             {formatDateShort(detailQuery.data.deadline)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-400">Hiệu quả</p>
+                          <p className="mt-0.5 font-semibold text-slate-800">
+                            {detailQuery.data.applicantCount} ứng viên · {detailQuery.data.viewCount} lượt xem
                           </p>
                         </div>
                       </div>
