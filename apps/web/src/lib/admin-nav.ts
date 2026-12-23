@@ -26,6 +26,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  UserCheck,
   UserRound,
   Users,
 } from 'lucide-react';
@@ -95,6 +96,12 @@ export const ADMIN_NAV_SECTIONS: AdminNavSection[] = [
         href: '/admin/jobs',
         label: 'Tin tuyển dụng',
         icon: Briefcase,
+        superAdminOnly: true,
+      },
+      {
+        href: '/admin/applications',
+        label: 'Hồ sơ ứng tuyển',
+        icon: UserCheck,
         superAdminOnly: true,
       },
       {

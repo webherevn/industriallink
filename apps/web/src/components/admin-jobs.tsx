@@ -822,15 +822,21 @@ export function AdminJobsPage() {
                         </p>
                       ) : null}
                       <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500">
-                        <span
+                        <Link
+                          href={`/admin/applications?jobId=${item.id}`}
+                          title="Xem danh sách ứng viên đã nộp vào tin này"
                           className={clsx(
-                            'inline-flex items-center gap-1 font-semibold',
-                            zeroAppPublished ? 'text-amber-700' : 'text-slate-700',
+                            'inline-flex items-center gap-1 font-semibold hover:underline',
+                            zeroAppPublished
+                              ? 'text-amber-700'
+                              : item.applicantCount > 0
+                                ? 'text-[#0B468C]'
+                                : 'text-slate-700',
                           )}
                         >
                           <Users className="h-3 w-3 shrink-0" />
                           {item.applicantCount} UV
-                        </span>
+                        </Link>
                         <span>· {item.viewCount} lượt xem</span>
                       </div>
                     </td>

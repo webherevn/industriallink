@@ -28,6 +28,7 @@ export * from './company.dto';
 export * from './job.dto';
 export * from './job-moderation.dto';
 export * from './admin-jobs.dto';
+export * from './admin-applications.dto';
 export * from './admin-companies.dto';
 export * from './company-verification.dto';
 export * from './admin-audit.dto';
