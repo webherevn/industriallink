@@ -1,4 +1,7 @@
 import type { AdminJobAction, JobModerationStatus, JobStatus } from './enums';
+import type { ParsedSalesJobDraft } from './jd-sales-matching';
+import type { ParsedTechnicalJobDraft } from './jd-technical-matching';
+import type { CreateJobRequest } from './job.dto';
 
 /** Một dòng trên console SuperAdmin /admin/jobs. */
 export interface AdminJobListItem {
@@ -109,4 +112,55 @@ export interface AdminBulkJobActionResult {
   succeeded: number;
   failed: number;
   errors: Array<{ jobId: string; message: string }>;
+}
+
+export interface AdminQuickPostParseRequest {
+  text: string;
+  track: 'sales' | 'technical';
+}
+
+export interface AdminQuickPostParseResponse {
+  track: 'sales' | 'technical';
+  draft: ParsedSalesJobDraft | ParsedTechnicalJobDraft;
+  extractedContact: {
+    phones: string[];
+    emails: string[];
+    companyNameHint: string | null;
+  };
+}
+
+export interface AdminQuickPostNewCompanyInput {
+  name: string;
+  industry?: string;
+  address?: string;
+  contactPhone?: string;
+  contactEmail?: string;
+  hrName?: string;
+  sourceNote?: string;
+}
+
+export interface AdminQuickPostJobRequest {
+  companyId?: string;
+  newCompany?: AdminQuickPostNewCompanyInput;
+  jobTrack: 'sales' | 'technical';
+  job: CreateJobRequest;
+  /** Mặc định true: tự duyệt & công khai ngay vì SuperAdmin đăng hộ. */
+  publishImmediately?: boolean;
+  /** Số ngày hạn nộp mặc định nếu job.deadline trống (mặc định 20 ngày). */
+  deadlineDays?: number;
+  sourceNote?: string;
+}
+
+export interface AdminQuickPostJobResponse {
+  job: AdminJobDetailView;
+  company: {
+    id: string;
+    code: string;
+    name: string;
+    isNew: boolean;
+    unclaimed: boolean;
+    contactPhone: string | null;
+    contactEmail: string | null;
+  };
+  publicPath: string;
 }

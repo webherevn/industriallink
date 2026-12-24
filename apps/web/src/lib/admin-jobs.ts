@@ -7,6 +7,10 @@ import type {
   AdminJobListItem,
   AdminJobListPage,
   AdminJobListQuery,
+  AdminQuickPostJobRequest,
+  AdminQuickPostJobResponse,
+  AdminQuickPostParseRequest,
+  AdminQuickPostParseResponse,
   AdminUpdateJobRequest,
 } from '@industriallink/contracts';
 import { apiRequest, asArray, withItems } from './api';
@@ -64,6 +68,24 @@ export async function bulkActAdminJobs(
   body: AdminBulkJobActionRequest,
 ): Promise<AdminBulkJobActionResult> {
   return apiRequest<AdminBulkJobActionResult>('/admin/jobs/bulk-action', {
+    method: 'POST',
+    body,
+  });
+}
+
+export async function parseAdminQuickPost(
+  body: AdminQuickPostParseRequest,
+): Promise<AdminQuickPostParseResponse> {
+  return apiRequest<AdminQuickPostParseResponse>('/admin/jobs/quick-post/parse', {
+    method: 'POST',
+    body,
+  });
+}
+
+export async function createAdminQuickPost(
+  body: AdminQuickPostJobRequest,
+): Promise<AdminQuickPostJobResponse> {
+  return apiRequest<AdminQuickPostJobResponse>('/admin/jobs/quick-post', {
     method: 'POST',
     body,
   });

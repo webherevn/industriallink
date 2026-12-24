@@ -8,6 +8,11 @@ import { Roles } from '../../../shared/security/roles.decorator';
 import { RolesGuard } from '../../../shared/security/roles.guard';
 import type { AuthenticatedUser } from '../../../shared/security/security.types';
 import { AdminJobsService } from './admin-jobs.service';
+import { AdminQuickPostService } from './admin-quick-post.service';
+import {
+  AdminQuickPostJobDto,
+  AdminQuickPostParseDto,
+} from './dto/admin-quick-post.dto';
 import {
   AdminBulkJobActionDto,
   AdminExtendJobDto,
@@ -21,7 +26,10 @@ import {
 @Roles(UserRole.SuperAdmin)
 @Controller('admin/jobs')
 export class AdminJobsController {
-  constructor(private readonly adminJobs: AdminJobsService) {}
+  constructor(
+    private readonly adminJobs: AdminJobsService,
+    private readonly quickPost: AdminQuickPostService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'Danh sách mọi tin tuyển dụng (SuperAdmin)' })
@@ -55,6 +63,22 @@ export class AdminJobsController {
       page: parsedPage !== undefined && Number.isFinite(parsedPage) && parsedPage > 0 ? Math.floor(parsedPage) : undefined,
       limit: parsedLimit !== undefined && Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.floor(parsedLimit) : undefined,
     });
+  }
+
+  @Post('quick-post/parse')
+  @ApiOperation({ summary: 'AI phân tích bài tuyển dụng Facebook & tự lọc SĐT/Email (SuperAdmin)' })
+  parseQuickPost(@Body() dto: AdminQuickPostParseDto) {
+    return this.quickPost.parseFacebookPost(dto);
+  }
+
+  @Post('quick-post')
+  @ApiOperation({ summary: 'Đăng tin hộ nhanh cho doanh nghiệp (tạo nhanh công ty + đăng tin ngay)' })
+  createQuickPost(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: AdminQuickPostJobDto,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.quickPost.createQuickPost(user, dto, correlationId);
   }
 
   @Post('bulk-action')

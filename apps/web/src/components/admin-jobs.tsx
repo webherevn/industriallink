@@ -474,17 +474,25 @@ export function AdminJobsPage() {
 
   return (
     <AdminShell fullWidth>
-      <div className="admin-dash-rise">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#E8872A]">Nền tảng</p>
-        <h1 className="cms-page-title mt-1.5">Tất cả tin tuyển dụng</h1>
-        <div className="brand-accent-bar mt-2" />
-        <p className="cms-page-subtitle max-w-3xl">
-          Quản trị toàn bộ tin trên nền tảng — xem nhanh JD, theo dõi gói &amp; số ứng viên, ẩn / đóng / đẩy duyệt / xoá tin rác. Hàng duyệt tay nằm ở{' '}
-          <Link href="/admin/moderation" className="font-semibold text-[#E8872A] hover:underline">
-            Duyệt tin
-          </Link>
-          .
-        </p>
+      <div className="admin-dash-rise flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#E8872A]">Nền tảng</p>
+          <h1 className="cms-page-title mt-1.5">Tất cả tin tuyển dụng</h1>
+          <div className="brand-accent-bar mt-2" />
+          <p className="cms-page-subtitle max-w-3xl">
+            Quản trị toàn bộ tin trên nền tảng — xem nhanh JD, theo dõi gói &amp; số ứng viên, ẩn / đóng / đẩy duyệt / xoá tin rác. Hàng duyệt tay nằm ở{' '}
+            <Link href="/admin/moderation" className="font-semibold text-[#E8872A] hover:underline">
+              Duyệt tin
+            </Link>
+            .
+          </p>
+        </div>
+        <Link
+          href="/admin/jobs/quick-post"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[#E8872A] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#d6781f]"
+        >
+          <Rocket className="h-4 w-4" /> Đăng tin hộ nhanh (Facebook)
+        </Link>
       </div>
 
       <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
