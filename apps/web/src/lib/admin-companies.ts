@@ -4,6 +4,8 @@ import type {
   AdminCompanyDetail,
   AdminCompanyListPage,
   AdminCompanyListQuery,
+  AdminHandoverCompanyRequest,
+  AdminHandoverCompanyResponse,
   AdminVerificationQueueItem,
   ReviewCompanyVerificationRequest,
   UpdateAdminCompanyRequest,
@@ -17,6 +19,7 @@ export async function fetchAdminCompanies(
   if (params.status) qs.set('status', params.status);
   if (params.verification) qs.set('verification', params.verification);
   if (params.planFilter) qs.set('planFilter', params.planFilter);
+  if (params.ownership) qs.set('ownership', params.ownership);
   if (params.sort) qs.set('sort', params.sort);
   if (params.q) qs.set('q', params.q);
   if (params.page) qs.set('page', String(params.page));
@@ -65,6 +68,16 @@ export async function bulkActAdminCompanies(
   body: AdminBulkCompanyActionRequest,
 ): Promise<AdminBulkCompanyActionResult> {
   return apiRequest<AdminBulkCompanyActionResult>('/admin/companies/bulk-action', {
+    method: 'POST',
+    body,
+  });
+}
+
+export async function handoverAdminCompany(
+  companyId: string,
+  body: AdminHandoverCompanyRequest,
+): Promise<AdminHandoverCompanyResponse> {
+  return apiRequest<AdminHandoverCompanyResponse>(`/admin/companies/${companyId}/handover`, {
     method: 'POST',
     body,
   });

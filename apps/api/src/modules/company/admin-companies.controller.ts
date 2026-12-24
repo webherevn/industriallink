@@ -24,6 +24,7 @@ import { AdminCompaniesService } from './admin-companies.service';
 import { ReviewCompanyVerificationDto } from './dto/review-company-verification.dto';
 import {
   AdminBulkCompanyActionDto,
+  AdminHandoverCompanyDto,
   DeleteAdminCompanyDto,
   UpdateAdminCompanyDto,
 } from './dto/update-admin-company.dto';
@@ -41,6 +42,7 @@ export class AdminCompaniesController {
   @ApiQuery({ name: 'status', required: false, enum: CompanyStatus })
   @ApiQuery({ name: 'verification', required: false, enum: ['verified', 'unverified', 'missing_tax'] })
   @ApiQuery({ name: 'planFilter', required: false, enum: ['paid', 'free', 'sourcing'] })
+  @ApiQuery({ name: 'ownership', required: false, enum: ['unclaimed', 'claimed'] })
   @ApiQuery({ name: 'sort', required: false, enum: ['newest', 'trust_desc', 'trust_asc', 'jobs_desc'] })
   @ApiQuery({ name: 'q', required: false })
   @ApiQuery({ name: 'page', required: false })
@@ -49,6 +51,7 @@ export class AdminCompaniesController {
     @Query('status') status?: CompanyStatus,
     @Query('verification') verification?: AdminCompanyListQuery['verification'],
     @Query('planFilter') planFilter?: AdminCompanyListQuery['planFilter'],
+    @Query('ownership') ownership?: AdminCompanyListQuery['ownership'],
     @Query('sort') sort?: AdminCompanyListQuery['sort'],
     @Query('q') q?: string,
     @Query('page') page?: string,
@@ -60,6 +63,7 @@ export class AdminCompaniesController {
       status,
       verification,
       planFilter,
+      ownership,
       sort,
       q: q || undefined,
       page: parsedPage !== undefined && Number.isFinite(parsedPage) && parsedPage > 0 ? Math.floor(parsedPage) : undefined,
@@ -109,6 +113,17 @@ export class AdminCompaniesController {
     @CorrelationId() correlationId: string,
   ) {
     return this.adminCompanies.bulkAction(user, dto.companyIds, dto.action, dto.note, correlationId);
+  }
+
+  @Post(':id/handover')
+  @ApiOperation({ summary: 'Bàn giao quyền sở hữu công ty đăng hộ cho tài khoản HR/NTD (SuperAdmin)' })
+  handover(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: AdminHandoverCompanyDto,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.adminCompanies.handoverToRecruiter(user, id, dto, correlationId);
   }
 
   @Get(':id')

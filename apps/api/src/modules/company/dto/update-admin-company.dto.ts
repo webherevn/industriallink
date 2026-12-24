@@ -9,6 +9,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsEmail,
   IsEnum,
   IsIn,
   IsInt,
@@ -17,6 +18,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
 } from 'class-validator';
 
 export class UpdateAdminCompanyDto implements UpdateAdminCompanyRequest {
@@ -103,5 +105,36 @@ export class AdminBulkCompanyActionDto {
   @IsOptional()
   @IsString()
   @MaxLength(1000)
+  note?: string;
+}
+
+export class AdminHandoverCompanyDto {
+  @ApiProperty({ description: 'Email thật của HR / NTD tiếp quản công ty' })
+  @IsEmail()
+  @MaxLength(160)
+  email!: string;
+
+  @ApiProperty({ description: 'Tên hiển thị của HR / NTD' })
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  displayName!: string;
+
+  @ApiPropertyOptional({ description: 'Mật khẩu tạm (tuỳ chọn; để trống hệ thống tự sinh)' })
+  @IsOptional()
+  @IsString()
+  @MinLength(6)
+  @MaxLength(64)
+  password?: string;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  sendEmail?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
   note?: string;
 }

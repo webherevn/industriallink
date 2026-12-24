@@ -1,15 +1,20 @@
+import { randomInt } from 'node:crypto';
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
   CompanyRole,
   CompanyStatus,
   JobModerationStatus,
   JobStatus,
+  UserRole,
+  UserStatus,
   type AdminBulkCompanyAction,
   type AdminBulkCompanyActionResult,
   type AdminCompanyDetail,
   type AdminCompanyListItem,
   type AdminCompanyListPage,
   type AdminCompanyListQuery,
+  type AdminHandoverCompanyRequest,
+  type AdminHandoverCompanyResponse,
   type AdminVerificationQueueItem,
   type CompanyBrandProfile,
   type ReviewCompanyVerificationRequest,
@@ -17,8 +22,11 @@ import {
 } from '@industriallink/contracts';
 import type { Prisma } from '@prisma/client';
 import { AuditService } from '../../shared/infrastructure/audit.service';
+import { CodeGeneratorService } from '../../shared/infrastructure/code-generator.service';
+import { EmailService } from '../../shared/infrastructure/email/email.service';
 import { PrismaService } from '../../shared/infrastructure/prisma/prisma.service';
 import { StorageService } from '../../shared/infrastructure/storage/storage.service';
+import { PasswordService } from '../../shared/security/password.service';
 import { GoogleIndexingService } from '../../shared/seo/google-indexing.service';
 import type { AuthenticatedUser } from '../../shared/security/security.types';
 import { readBrandJson, type BrandJson, type VerificationRequestStored } from './company-verification';
@@ -50,6 +58,9 @@ export class AdminCompaniesService {
     private readonly audit: AuditService,
     private readonly indexing: GoogleIndexingService,
     private readonly storage: StorageService,
+    private readonly codeGen: CodeGeneratorService,
+    private readonly password: PasswordService,
+    private readonly email: EmailService,
   ) {}
 
   async list(query: AdminCompanyListQuery = {}): Promise<AdminCompanyListPage> {
@@ -92,6 +103,12 @@ export class AdminCompaniesService {
       andConditions.push({ id: { in: sourcingPlans.map((p) => p.companyId) } });
     }
 
+    if (query.ownership === 'unclaimed') {
+      andConditions.push({ members: { none: {} } });
+    } else if (query.ownership === 'claimed') {
+      andConditions.push({ members: { some: {} } });
+    }
+
     const q = query.q?.trim();
     if (q) {
       andConditions.push({
@@ -116,7 +133,7 @@ export class AdminCompaniesService {
             ? [{ jobs: { _count: 'desc' } }, { createdAt: 'desc' }]
             : [{ createdAt: 'desc' }];
 
-    const [rows, total, grouped, publishedByCompany] = await Promise.all([
+    const [rows, total, grouped, publishedByCompany, unclaimedCount] = await Promise.all([
       this.prisma.company.findMany({
         where,
         orderBy,
@@ -134,6 +151,9 @@ export class AdminCompaniesService {
         by: ['companyId'],
         where: { isDeleted: false, status: JobStatus.Published },
         _count: { _all: true },
+      }),
+      this.prisma.company.count({
+        where: { isDeleted: false, members: { none: {} } },
       }),
     ]);
 
@@ -158,6 +178,7 @@ export class AdminCompaniesService {
         active: countOf(CompanyStatus.Active),
         suspended: countOf(CompanyStatus.Suspended),
         banned: countOf(CompanyStatus.Banned),
+        unclaimed: unclaimedCount,
       },
     };
   }
@@ -675,6 +696,235 @@ export class AdminCompaniesService {
       creditBalance,
       referredByCtvCode: row.referredByCtv?.code ?? null,
       referredByCtvName: row.referredByCtv?.name ?? null,
+      contactPhone:
+        typeof (brand as Record<string, unknown>).contactPhone === 'string'
+          ? String((brand as Record<string, unknown>).contactPhone)
+          : null,
+      contactEmail:
+        typeof (brand as Record<string, unknown>).contactEmail === 'string'
+          ? String((brand as Record<string, unknown>).contactEmail)
+          : null,
+      hrName:
+        typeof (brand as Record<string, unknown>).hrName === 'string'
+          ? String((brand as Record<string, unknown>).hrName)
+          : null,
+      unclaimed: row._count.members === 0,
+    };
+  }
+
+  /**
+   * Bàn giao quyền quản trị công ty (đăng hộ từ Facebook) cho tài khoản HR/NTD thật.
+   * - Nếu email chưa tồn tại: tạo tài khoản Recruiter (đã xác minh) + mật khẩu tạm + gắn CompanyAdmin.
+   * - Nếu email đã tồn tại (Recruiter/CompanyAdmin/HiringManager): gắn thẳng làm CompanyAdmin.
+   */
+  async handoverToRecruiter(
+    admin: AuthenticatedUser,
+    companyId: string,
+    input: AdminHandoverCompanyRequest,
+    correlationId: string,
+  ): Promise<AdminHandoverCompanyResponse> {
+    const email = input.email.trim().toLowerCase();
+    const displayName = input.displayName.trim();
+    if (!email || !displayName) {
+      throw new BadRequestException('Cần nhập đầy đủ Email và Tên người tiếp quản (HR/NTD).');
+    }
+
+    const company = await this.prisma.company.findFirst({
+      where: { id: companyId, isDeleted: false },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        tenantId: true,
+        profile: true,
+        _count: { select: { jobs: { where: { isDeleted: false, status: JobStatus.Published } } } },
+      },
+    });
+    if (!company) throw new NotFoundException('Không tìm thấy công ty');
+
+    const existingUser = await this.prisma.user.findUnique({
+      where: { email },
+      select: { id: true, email: true, displayName: true, role: true, status: true, isDeleted: true },
+    });
+
+    let targetUserId: string;
+    let targetDisplayName = displayName;
+    let userCreated = false;
+    let temporaryPassword: string | null = null;
+
+    if (existingUser) {
+      if (
+        existingUser.isDeleted ||
+        existingUser.status === UserStatus.Locked ||
+        existingUser.status === UserStatus.Deleted
+      ) {
+        throw new BadRequestException('Tài khoản email này đang bị khoá hoặc đã xoá.');
+      }
+      const allowedRecruiterRoles = new Set<string>([
+        UserRole.Recruiter,
+        UserRole.CompanyAdmin,
+        UserRole.HiringManager,
+      ]);
+      if (!allowedRecruiterRoles.has(existingUser.role)) {
+        throw new BadRequestException(
+          `Email ${email} đang là tài khoản ${existingUser.role} — vui lòng dùng email Nhà tuyển dụng khác để bàn giao.`,
+        );
+      }
+      targetUserId = existingUser.id;
+      targetDisplayName = existingUser.displayName || displayName;
+    } else {
+      const plainPwd = input.password?.trim() || `Inlink@${randomInt(100000, 999999)}`;
+      const passwordHash = await this.password.hash(plainPwd);
+      const userCode = await this.codeGen.next('USR');
+      const created = await this.prisma.user.create({
+        data: {
+          code: userCode,
+          tenantId: company.tenantId,
+          email,
+          passwordHash,
+          displayName,
+          role: UserRole.Recruiter,
+          status: UserStatus.Verified,
+          isVerified: true,
+          createdBy: admin.id,
+          updatedBy: admin.id,
+        },
+        select: { id: true, displayName: true },
+      });
+      targetUserId = created.id;
+      targetDisplayName = created.displayName;
+      userCreated = true;
+      temporaryPassword = plainPwd;
+    }
+
+    await this.prisma.companyMember.upsert({
+      where: { companyId_userId: { companyId: company.id, userId: targetUserId } },
+      update: { roleInCompany: CompanyRole.Admin },
+      create: {
+        companyId: company.id,
+        userId: targetUserId,
+        roleInCompany: CompanyRole.Admin,
+      },
+    });
+
+    const curProfile =
+      company.profile && typeof company.profile === 'object' && !Array.isArray(company.profile)
+        ? ({ ...(company.profile as Record<string, unknown>) } as Record<string, unknown>)
+        : {};
+    curProfile.handedOverAt = new Date().toISOString();
+    curProfile.handedOverToEmail = email;
+    if (!curProfile.contactEmail) curProfile.contactEmail = email;
+    if (!curProfile.hrName) curProfile.hrName = targetDisplayName;
+
+    await this.prisma.company.update({
+      where: { id: company.id },
+      data: {
+        profile: curProfile as Prisma.InputJsonValue,
+        updatedBy: admin.id,
+      },
+    });
+
+    const portalOrigin = (() => {
+      const trimmed = this.email.webOrigin.replace(/\/+$/, '');
+      try {
+        const u = new URL(trimmed);
+        if (u.hostname === 'inlink.vn' || u.hostname === 'www.inlink.vn') {
+          u.hostname = 'tuyendung.inlink.vn';
+          return u.toString().replace(/\/+$/, '');
+        }
+      } catch {
+        // fallback
+      }
+      return trimmed;
+    })();
+    const portalLoginUrl = `${portalOrigin}/login`;
+
+    let emailSent = false;
+    if (input.sendEmail !== false) {
+      const publishedCount = company._count.jobs;
+      const esc = (s: string) =>
+        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const credBlockHtml = temporaryPassword
+        ? `<div style="margin:14px 0;padding:14px 16px;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:10px;font-size:13px;line-height:1.7">
+             <div><strong>Email đăng nhập:</strong> ${esc(email)}</div>
+             <div><strong>Mật khẩu tạm:</strong> <code style="background:#FFF8F1;color:#B85D0B;padding:2px 6px;border-radius:4px;font-weight:700">${esc(temporaryPassword)}</code></div>
+             <div style="color:#64748B;font-size:12px;margin-top:4px">Quý khách vui lòng đổi mật khẩu sau khi đăng nhập lần đầu.</div>
+           </div>`
+        : `<p style="margin:10px 0;color:#334155;font-size:14px">Quý khách chỉ cần đăng nhập bằng tài khoản <strong>${esc(email)}</strong> hiện có trên inlink.vn để quản lý ngay.</p>`;
+
+      const textLines = [
+        `Xin chào ${targetDisplayName},`,
+        '',
+        `Đội ngũ inlink.vn đã bàn giao quyền quản trị hồ sơ doanh nghiệp «${company.name}» (${publishedCount} tin tuyển dụng đang hiển thị) cho tài khoản ${email}.`,
+        ...(temporaryPassword
+          ? ['', `Email đăng nhập: ${email}`, `Mật khẩu tạm: ${temporaryPassword}`]
+          : []),
+        '',
+        `Đăng nhập Cổng Nhà tuyển dụng: ${portalLoginUrl}`,
+        '',
+        'Trân trọng,',
+        'Đội ngũ CSKH inlink.vn',
+      ];
+
+      emailSent = await this.email.sendSafe({
+        to: email,
+        subject: `[inlink] Bàn giao quyền quản lý tuyển dụng — ${company.name}`,
+        text: textLines.join('\n'),
+        html: `<!DOCTYPE html>
+<html lang="vi"><body style="margin:0;padding:24px;background:#F8FAFC;font-family:Segoe UI,Arial,sans-serif;color:#0F172A">
+  <table width="580" style="margin:0 auto;background:#fff;border-radius:16px;border:1px solid #E2E8F0;overflow:hidden">
+    <tr><td style="background:linear-gradient(135deg,#072348,#0B468C);padding:24px;color:#fff">
+      <div style="font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#FFD0A3;font-weight:700">inlink · Cổng Nhà tuyển dụng</div>
+      <div style="font-size:20px;font-weight:700;margin-top:6px">Bàn giao quyền quản lý doanh nghiệp</div>
+    </td></tr>
+    <tr><td style="padding:26px">
+      <p style="margin:0 0 12px;font-size:14px">Xin chào <strong>${esc(targetDisplayName)}</strong>,</p>
+      <p style="margin:0 0 12px;color:#334155;font-size:14px;line-height:1.6">
+        Đội ngũ CSKH inlink.vn đã bàn giao quyền quản trị hồ sơ công ty <strong>${esc(company.name)}</strong>
+        ${publishedCount > 0 ? `(hiện có <strong>${publishedCount} tin tuyển dụng</strong> đang hoạt động)` : ''}
+        cho Quý doanh nghiệp.
+      </p>
+      ${credBlockHtml}
+      <p style="margin:20px 0 0">
+        <a href="${esc(portalLoginUrl)}" style="display:inline-block;background:#E8872A;color:#fff;text-decoration:none;padding:12px 20px;border-radius:10px;font-size:14px;font-weight:700">
+          Đăng nhập Cổng Nhà tuyển dụng
+        </a>
+      </p>
+    </td></tr>
+  </table>
+</body></html>`,
+      });
+    }
+
+    await this.audit.record({
+      tenantId: admin.tenantId,
+      actorId: admin.id,
+      action: 'company.admin.handover',
+      entityType: 'company',
+      entityId: company.id,
+      after: {
+        email,
+        displayName: targetDisplayName,
+        userCreated,
+        emailSent,
+        note: input.note?.trim() || null,
+      },
+      correlationId,
+    });
+
+    this.logger.log(
+      `SuperAdmin handed over company ${company.code} to ${email} (userCreated=${userCreated}, emailSent=${emailSent})`,
+    );
+
+    const detail = await this.get(company.id);
+    return {
+      company: detail,
+      userCreated,
+      userEmail: email,
+      userDisplayName: targetDisplayName,
+      temporaryPassword,
+      emailSent,
+      portalLoginUrl,
     };
   }
 }

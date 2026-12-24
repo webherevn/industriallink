@@ -6,11 +6,14 @@ import {
   Ban,
   Briefcase,
   Building2,
+  Check,
   CheckCircle2,
   Coins,
+  Copy,
   Download,
   ExternalLink,
   Eye,
+  KeyRound,
   Package,
   PauseCircle,
   Pencil,
@@ -29,6 +32,7 @@ import {
   type AdminCompanyDetail,
   type AdminCompanyListItem,
   type AdminCompanyListQuery,
+  type AdminHandoverCompanyResponse,
 } from '@industriallink/contracts';
 import { AdminShell } from '@/components/admin-shell';
 import { Button, Card, Input, Select } from '@/components/ui';
@@ -46,6 +50,7 @@ import {
   bulkActAdminCompanies,
   deleteAdminCompany,
   fetchAdminCompanies,
+  handoverAdminCompany,
   fetchAdminCompany,
   updateAdminCompany,
 } from '@/lib/admin-companies';
@@ -135,6 +140,10 @@ export function AdminCompaniesPage() {
   const [planFilter, setPlanFilter] = useState<
     NonNullable<AdminCompanyListQuery['planFilter']> | ''
   >('');
+  const [ownership, setOwnership] = useState<
+    NonNullable<AdminCompanyListQuery['ownership']> | ''
+  >('');
+  const [handoverTarget, setHandoverTarget] = useState<AdminCompanyListItem | null>(null);
   const [sort, setSort] = useState<NonNullable<AdminCompanyListQuery['sort']>>('newest');
   const [qInput, setQInput] = useState('');
   const [q, setQ] = useState('');
@@ -174,12 +183,13 @@ export function AdminCompaniesPage() {
       status: status || undefined,
       verification: verification || undefined,
       planFilter: planFilter || undefined,
+      ownership: ownership || undefined,
       sort,
       q: q || undefined,
       page,
       limit: 50,
     }),
-    [status, verification, planFilter, sort, q, page],
+    [status, verification, planFilter, ownership, sort, q, page],
   );
 
   const { data, isLoading } = useQuery({
@@ -504,9 +514,10 @@ export function AdminCompaniesPage() {
         </p>
       </div>
 
-      <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+      <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
         <Stat label="Tổng" value={counts?.total} />
         <Stat label="Hoạt động" value={counts?.active} tone="emerald" />
+        <Stat label="Chờ bàn giao" value={counts?.unclaimed} tone="amber" />
         <Stat label="Đang treo" value={counts?.suspended} tone="amber" />
         <Stat label="Đã cấm" value={counts?.banned} tone="rose" />
       </div>
@@ -518,11 +529,12 @@ export function AdminCompaniesPage() {
             type="button"
             onClick={() => {
               setStatus(t.value);
+              setOwnership('');
               setPage(1);
             }}
             className={clsx(
               'rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors',
-              status === t.value
+              status === t.value && !ownership
                 ? 'bg-[#072348] text-white shadow-[0_10px_20px_-12px_rgba(7,35,72,0.9)]'
                 : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-[#FFF8F1] hover:text-[#072348]',
             )}
@@ -530,6 +542,23 @@ export function AdminCompaniesPage() {
             {t.label}
           </button>
         ))}
+        <button
+          type="button"
+          onClick={() => {
+            setStatus('');
+            setOwnership((prev) => (prev === 'unclaimed' ? '' : 'unclaimed'));
+            setPage(1);
+          }}
+          className={clsx(
+            'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors',
+            ownership === 'unclaimed'
+              ? 'bg-[#E8872A] text-white shadow-sm'
+              : 'bg-[#FFF8F1] text-[#B85D0B] ring-1 ring-[#FFD0A3] hover:bg-[#FFEAD4]',
+          )}
+        >
+          <KeyRound className="h-3.5 w-3.5" />
+          Chờ bàn giao ({counts?.unclaimed ?? 0})
+        </button>
       </div>
 
       <form
@@ -769,6 +798,16 @@ export function AdminCompaniesPage() {
                             CTV: {item.referredByCtvName || item.referredByCtvCode}
                           </span>
                         ) : null}
+                        {item.unclaimed ? (
+                          <span className="rounded bg-[#FFF8F1] px-1.5 py-0.5 text-[10px] font-bold text-[#B85D0B] ring-1 ring-[#FFD0A3]">
+                            Chờ bàn giao NTD
+                          </span>
+                        ) : null}
+                        {item.contactPhone ? (
+                          <span className="text-[11px] font-medium text-slate-500">
+                            · HR: {item.contactPhone}
+                          </span>
+                        ) : null}
                       </div>
                     </td>
 
@@ -859,6 +898,15 @@ export function AdminCompaniesPage() {
 
                     <td className="whitespace-nowrap px-4 py-3.5">
                       <div className="flex items-center justify-end gap-1.5">
+                        {item.unclaimed ? (
+                          <button
+                            type="button"
+                            onClick={() => setHandoverTarget(item)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#E8872A] px-2.5 text-xs font-semibold text-white transition hover:bg-[#d6781f]"
+                          >
+                            <KeyRound className="h-3.5 w-3.5" /> Bàn giao
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           onClick={() => openDetail(item.id, 'overview')}
@@ -1468,6 +1516,13 @@ export function AdminCompaniesPage() {
                   <Button
                     type="button"
                     variant="outline"
+                    onClick={() => setHandoverTarget(detailQuery.data!)}
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-[#E8872A]" /> Bàn giao NTD
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
                     className="border-rose-200 px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-50"
                     onClick={() => requestDeleteCompany(detailQuery.data!)}
                   >
@@ -1586,7 +1641,232 @@ export function AdminCompaniesPage() {
           onError={(message) => setError(message)}
         />
       ) : null}
+
+      {handoverTarget ? (
+        <HandoverCompanyModal
+          company={handoverTarget}
+          onClose={() => setHandoverTarget(null)}
+          onHandedOver={async (res) => {
+            setError(null);
+            setNotice(
+              `Đã bàn giao công ty ${res.company.name} cho ${res.userEmail}${res.userCreated ? ' (đã tạo tài khoản NTD mới)' : ''}.`,
+            );
+            await qc.invalidateQueries({ queryKey: ['admin-companies'] });
+            if (detailId) await qc.invalidateQueries({ queryKey: ['admin-company', detailId] });
+          }}
+        />
+      ) : null}
     </AdminShell>
+  );
+}
+
+function HandoverCompanyModal({
+  company,
+  onClose,
+  onHandedOver,
+}: {
+  company: AdminCompanyListItem;
+  onClose: () => void;
+  onHandedOver: (res: AdminHandoverCompanyResponse) => Promise<void>;
+}) {
+  const [email, setEmail] = useState(company.contactEmail ?? '');
+  const [displayName, setDisplayName] = useState(company.hrName ?? '');
+  const [password, setPassword] = useState('');
+  const [sendEmail, setSendEmail] = useState(true);
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [result, setResult] = useState<AdminHandoverCompanyResponse | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const mutation = useMutation({
+    mutationFn: () =>
+      handoverAdminCompany(company.id, {
+        email: email.trim(),
+        displayName: displayName.trim(),
+        password: password.trim() || undefined,
+        sendEmail,
+        note: note.trim() || undefined,
+      }),
+    onSuccess: async (res) => {
+      setErr(null);
+      setResult(res);
+      await onHandedOver(res);
+    },
+    onError: (e) => {
+      setErr(e instanceof ApiError ? e.message : 'Không thể bàn giao quyền sở hữu công ty');
+    },
+  });
+
+  const zaloHandoverMsg = result
+    ? `Chào anh/chị ${result.userDisplayName}, đội ngũ inlink.vn đã bàn giao quyền quản trị hồ sơ doanh nghiệp "${result.company.name}" cho anh/chị.\n\nĐăng nhập Cổng Nhà tuyển dụng: ${result.portalLoginUrl}\nEmail: ${result.userEmail}${result.temporaryPassword ? `\nMật khẩu tạm: ${result.temporaryPassword}` : ' (dùng mật khẩu tài khoản hiện có)'}\n\nAnh/chị đăng nhập là thấy ngay toàn bộ tin tuyển dụng và hồ sơ ứng viên đã nộp nhé!`
+    : '';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+      onClick={() => !mutation.isPending && onClose()}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#E8872A]">
+              Bàn giao quyền sở hữu công ty
+            </p>
+            <h3 className="mt-0.5 text-base font-bold text-[#072348]">{company.name}</h3>
+            <p className="text-[11px] text-slate-400">
+              {company.code}
+              {company.contactPhone ? ` · SĐT HR: ${company.contactPhone}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {result ? (
+          <div className="mt-4 space-y-3 text-xs">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
+              <p className="font-bold">Bàn giao thành công cho {result.userEmail}!</p>
+              <p className="mt-1">
+                {result.userCreated
+                  ? 'Hệ thống đã tự tạo tài khoản Nhà tuyển dụng mới và gắn làm Quản trị công ty.'
+                  : 'Đã gắn tài khoản Nhà tuyển dụng hiện có làm Quản trị công ty.'}
+                {result.emailSent ? ' Đã gửi email thông báo tới HR.' : ''}
+              </p>
+            </div>
+
+            {result.temporaryPassword ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+                <p>
+                  Email: <strong>{result.userEmail}</strong>
+                </p>
+                <p>
+                  Mật khẩu tạm:{' '}
+                  <code className="rounded bg-[#FFF8F1] px-1.5 py-0.5 font-mono font-bold text-[#B85D0B]">
+                    {result.temporaryPassword}
+                  </code>
+                </p>
+              </div>
+            ) : null}
+
+            <div className="rounded-xl border border-slate-200 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-[#072348]">Tin nhắn Zalo bàn giao cho HR</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                      void navigator.clipboard.writeText(zaloHandoverMsg);
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 1800);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#E8872A] px-2.5 py-1 font-semibold text-white hover:bg-[#d6781f]"
+                >
+                  {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copied ? 'Đã copy!' : 'Copy Zalo'}
+                </button>
+              </div>
+              <pre className="mt-2 whitespace-pre-wrap rounded-lg bg-slate-50 p-2.5 font-sans text-[11px] leading-relaxed text-slate-700">
+                {zaloHandoverMsg}
+              </pre>
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <Button type="button" onClick={onClose}>
+                Đóng
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <form
+            className="mt-4 space-y-3 text-xs"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setErr(null);
+              if (!email.trim() || !displayName.trim()) {
+                setErr('Vui lòng nhập đầy đủ Email và Tên HR/NTD.');
+                return;
+              }
+              mutation.mutate();
+            }}
+          >
+            <label className="block font-semibold text-[#072348]">
+              Email thật của HR / NTD *
+              <Input
+                type="email"
+                className="mt-1"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="hr@doanhnghiep.vn"
+                autoFocus
+              />
+            </label>
+            <label className="block font-semibold text-[#072348]">
+              Tên người tiếp quản (HR / Giám đốc) *
+              <Input
+                className="mt-1"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="VD: Nguyễn Thị Lan"
+              />
+            </label>
+            <label className="block font-semibold text-[#072348]">
+              Mật khẩu tạm (để trống = tự sinh ngẫu nhiên nếu tạo mới)
+              <Input
+                className="mt-1"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="VD: Inlink@2026 (tuỳ chọn)"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={sendEmail}
+                onChange={(e) => setSendEmail(e.target.checked)}
+                className="h-4 w-4 accent-[#E8872A]"
+              />
+              Gửi email bàn giao kèm link đăng nhập tới HR
+            </label>
+            <label className="block font-semibold text-[#072348]">
+              Ghi chú Audit (tuỳ chọn)
+              <Input
+                className="mt-1"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="VD: Chị Lan xác nhận qua Zalo ngày 24/12..."
+              />
+            </label>
+
+            {err ? (
+              <p className="rounded-lg bg-rose-50 px-3 py-2 font-medium text-rose-700">{err}</p>
+            ) : null}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <Button type="button" variant="outline" disabled={mutation.isPending} onClick={onClose}>
+                Huỷ
+              </Button>
+              <button
+                type="submit"
+                disabled={mutation.isPending}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#E8872A] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#d6781f] disabled:opacity-50"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                {mutation.isPending ? 'Đang bàn giao…' : 'Xác nhận bàn giao'}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
   );
 }
 
